@@ -21,12 +21,15 @@ public:
     bool secret = false;
     // What the app reports when it is a beat behind, if it is.
     std::optional<QString> stale;
+    int returns = 0; // Enter presses, which a held Delete may erase again
 
     void commitText(const QString &t) override { text += t; }
     void deleteBefore(int n) override { text.chop(std::min<qsizetype>(n, text.size())); }
     void sendKey(Key key, bool control) override {
-        if (key == Key::Return)
+        if (key == Key::Return) {
             text += '\n';
+            ++returns;
+        }
         else if (key == Key::BackSpace && !control)
             text.chop(1);
     }
@@ -258,7 +261,9 @@ private slots:
         QVERIFY(afterRepeat.size() < 25);
         QTest::touchEvent(&window, device).stationary(0).press(1, enterAt.toPoint());
         QTest::touchEvent(&window, device).stationary(0).release(1, enterAt.toPoint());
-        QVERIFY(kb->field.text.contains('\n'));
+        // Counted, not looked for in the text: Delete is still held, and its
+        // next repeat may already have erased the new line again.
+        QCOMPARE(kb->field.returns, 1);
         QTest::touchEvent(&window, device).release(0, deleteAt.toPoint());
     }
 
@@ -470,6 +475,20 @@ private slots:
         QVERIFY(!k->backend.shiftOn());
         k->type("lo ");
         QCOMPARE(k->field.text, QString("see Hello "));
+    }
+
+    void lateFieldTextAfterAWordKeepsShiftOff() {
+        for (const QString &late : {QString(""), QString("Testing")}) {
+            auto k = keyboard();
+            k->type("Testing ");
+            // The app reports the field from before "Testing " landed.
+            k->field.stale = late;
+            k->backend.contextChanged();
+            QVERIFY2(!k->backend.shiftOn(), qPrintable(late));
+            k->backend.swipeWord("this");
+            k->field.stale.reset();
+            QCOMPARE(k->field.text, QString("Testing this "));
+        }
     }
 
     void movingTheCursorEndsTheWord() {
