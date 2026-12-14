@@ -294,7 +294,9 @@ namespace {
 // Dictionary.kt: a missed doubled letter at 0.4 took it from 89% to 95%.
 constexpr float DoubledLetterCost = .4f;
 constexpr float FrequencyWeight = .5f;
-constexpr float ConfidentMaxDistance = 1.f;
+// 1.2: two neighbouring-key slips in a short word ("tgjs" for "this",
+// tapped on the Surface, Dec 14, 2026) still count as one clear fix.
+constexpr float ConfidentMaxDistance = 1.2f;
 constexpr int ConfidentMaxRank = 6000;
 constexpr float ConfidentMargin = .2f;
 constexpr float ConfidentRareMargin = .1f;
@@ -306,7 +308,8 @@ const QSet<QString> &neverAutocorrect() {
         "smh", "rn", "tmrw", "tmr", "bday", "convo", "hmm", "hmmm", "woah", "whoa", "async",
         "npm", "plz", "pls", "gonna", "wanna", "gotta", "kinda", "sorta", "dunno",
         "lemme", "gimme", "yall", "ya", "yep", "nope", "nah", "yay", "ugh", "uhh",
-        "haha", "hahaha", "lolol", "xd", "jk", "np", "ty", "tysm", "ok", "okk", "kk"};
+        "haha", "hahaha", "lolol", "xd", "jk", "np", "ty", "tysm", "ok", "okk", "kk",
+        "wyd", "hbu", "wbu", "bff", "tmi", "ily", "ngl", "istg", "ofc", "obv", "afaik", "fwiw"};
     return words;
 }
 } // namespace
@@ -322,7 +325,7 @@ std::optional<Dictionary::Ranked> Dictionary::rankCorrection(const QString &word
 
     // Frequency only breaks ties inside one edit-cost step: a two-edit word
     // never beats a one-edit word.
-    const float limit = w.size() <= 4 ? 1.f : 2.f;
+    const float limit = w.size() <= 4 ? 1.2f : 2.f; // 1.2: two neighbouring-key slips ("tgjs")
     const int maxLengthGap = int(limit);
     const float rankScale = std::log(1.f + m_wordSet.size());
     QSet<QString> boostLower;

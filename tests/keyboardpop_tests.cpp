@@ -99,11 +99,12 @@ private slots:
     void onlyClearFixesAreConfident() {
         for (const auto &[typo, want] : std::vector<std::pair<QString, QString>>{
                  {"teh", "the"}, {"adn", "and"}, {"jsut", "just"}, {"realy", "really"},
-                 {"occured", "occurred"}, {"becuase", "because"}, {"recieve", "receive"}})
+                 {"occured", "occurred"}, {"becuase", "because"}, {"recieve", "receive"},
+                 {"tgis", "this"}, {"tgjs", "this"}}) // Wilson's taps on the Surface
             QCOMPARE(dictionary->confidentCorrection(typo), want);
         QVERIFY(dictionary->confidentCorrection("waht").isEmpty()); // what or want
         QVERIFY(dictionary->confidentCorrection("hwo").isEmpty());  // who or how
-        for (const QString &w : {"texting", "googled", "emailing", "zoomed", "lol", "wifi", "whoa", "thx"})
+        for (const QString &w : {"texting", "googled", "emailing", "zoomed", "lol", "wifi", "whoa", "thx", "wyd", "bff"})
             QVERIFY2(dictionary->confidentCorrection(w).isEmpty(), qPrintable(w));
         QVERIFY(dictionary->confidentCorrection("the").isEmpty());
         QVERIFY(dictionary->confidentCorrection("guinard", {"Guinard"}).isEmpty());
