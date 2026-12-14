@@ -555,6 +555,12 @@ void KeyboardView::release(QPointF point, bool cancelled) {
             m_backend->swipeWord(swipe);
         return;
     }
+    // A tap that starts on a letter types that letter, even when the finger
+    // rolls onto a neighbour as it lifts: where it lands is what was aimed.
+    if (isLetterKey(downIndex) && isLetterKey(pressed)) {
+        fireKey(downIndex);
+        return;
+    }
     fireKey(pressed, deleteRepeated);
 }
 
