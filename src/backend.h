@@ -107,6 +107,7 @@ private:
     QStringList contextWordsBeforeCurrent() const;
     QStringList predictedNext(const QStringList &context) const;
     void setShift(bool on, bool lock);
+    bool isLateEcho(const QString &text) const;
     void updateAutoShift();
     void refresh();
     qint64 now() const { return m_clock(); }
@@ -122,6 +123,7 @@ private:
     bool m_autoSpaced = false; // a space this keyboard added after a word
     bool m_shiftOn = false, m_shiftLock = false;
     qint64 m_lastSpace = -100000, m_lastShift = -100000;
+    qint64 m_lastLetterAt = -100000; // when the last letter of a word went out
 
     std::optional<Correction> m_pending;        // suggested, not applied
     std::optional<Correction> m_lastCorrected;  // applied; Delete undoes it

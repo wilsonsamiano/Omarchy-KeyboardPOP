@@ -577,6 +577,7 @@ private slots:
         k->backend.toggleShift();
         k->type("hello wor");
         QCOMPARE(k->backend.suggestions().value(0), QString("wor"));
+        time += 2000;
         k->field.text = "hello "; // the cursor went somewhere else
         k->backend.contextChanged();
         QCOMPARE(k->backend.suggestions().value(0), QString());

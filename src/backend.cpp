@@ -146,6 +146,13 @@ void Backend::contextChanged() {
     // suggestions and Space fixes can't land somewhere else.
     if (!m_typed.isEmpty()) {
         const auto text = before();
+        if (text && isLateEcho(*text)) {
+            // The app reported the field from before the latest letters
+            // landed: nothing moved, and auto-shift must not read the
+            // shorter text as a sentence start ("HEllo").
+            refresh();
+            return;
+        }
         if (text && !text->endsWith(m_typed, Qt::CaseInsensitive)) {
             m_typed.clear();
             m_pending.reset();
@@ -156,6 +163,18 @@ void Backend::contextChanged() {
     }
     updateAutoShift();
     refresh();
+}
+
+bool Backend::isLateEcho(const QString &text) const {
+    // Apps can answer a beat late. A report that shows the word in
+    // progress with its last letters still missing, right after they were
+    // typed, is that late answer, not the cursor moving.
+    if (now() - m_lastLetterAt > 500)
+        return false;
+    for (int kept = m_typed.size() - 1; kept >= 0; --kept)
+        if (kept == 0 || text.endsWith(m_typed.left(kept), Qt::CaseInsensitive))
+            return true;
+    return false;
 }
 
 void Backend::setShift(bool on, bool lock) {
@@ -422,6 +441,7 @@ void Backend::typeCharacter(const QString &text) {
         m_typed += text;
         m_typedHadUpper = m_typedHadUpper || first.isUpper();
         m_sink->commitText(text);
+        m_lastLetterAt = now();
         m_autoSpaced = false;
         if (m_shiftOn && !m_shiftLock)
             setShift(false, false);
