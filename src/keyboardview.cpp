@@ -524,7 +524,7 @@ void KeyboardView::release(QPointF point, bool cancelled) {
     const QString flick = m_flick;
     const bool wasCursor = m_cursorMode, wasVariant = m_variantMode, deleteRepeated = m_deleteRepeated;
     const QString variant = m_variants.value(m_variantSelected);
-    const QString swipe = wasSwipe ? matchSwipe() : QString();
+    const QStringList swipe = wasSwipe ? matchSwipe() : QStringList();
     resetGesture();
     update();
 
@@ -547,7 +547,7 @@ void KeyboardView::release(QPointF point, bool cancelled) {
     }
     if (wasSwipe) {
         if (!swipe.isEmpty())
-            m_backend->swipeWord(swipe);
+            m_backend->swipeWord(swipe.first(), swipe.mid(1));
         return;
     }
     fireKey(pressed, deleteRepeated);
@@ -636,7 +636,7 @@ void KeyboardView::onDeleteRepeat() {
     m_deleteRepeat.setInterval(60);
 }
 
-QString KeyboardView::matchSwipe() const {
+QStringList KeyboardView::matchSwipe() const {
     if (!m_backend)
         return {};
     SwipeTrace trace;
@@ -658,11 +658,13 @@ QString KeyboardView::matchSwipe() const {
     trace.previousWord = m_backend->previousWord();
     trace.contextWords = m_backend->contextWords();
     trace.personalWords = m_backend->personalWords();
-    const QString shape = matchSwipeShape(trace, m_backend->dictionary());
-    if (!shape.isEmpty())
-        return shape;
+    // Best first; the runners-up go to the strip.
+    const QStringList shapes = matchSwipeShapes(trace, m_backend->dictionary(), 3);
+    if (!shapes.isEmpty())
+        return shapes;
     // The letters crossed, when the shape alone isn't convincing.
-    return m_backend->dictionary().bestSwipeMatch(m_visited.join(QString()), trace.personalWords);
+    const QString crossed = m_backend->dictionary().bestSwipeMatch(m_visited.join(QString()), trace.personalWords);
+    return crossed.isEmpty() ? QStringList() : QStringList{crossed};
 }
 
 // ---- Painting -------------------------------------------------------------

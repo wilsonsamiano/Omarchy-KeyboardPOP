@@ -494,7 +494,7 @@ void Backend::moveCursor(int columns, int lines) {
     refresh();
 }
 
-void Backend::swipeWord(const QString &word) {
+void Backend::swipeWord(const QString &word, const QStringList &alternatives) {
     if (!m_sink || word.isEmpty())
         return;
     if (!m_typed.isEmpty())
@@ -517,9 +517,23 @@ void Backend::swipeWord(const QString &word) {
     m_autoSpaced = !password();
 
     // "well" and "we'll" glide the same; offer the other in the strip.
-    const QString twin = m_dictionary.apostropheTwin(word);
-    if (!twin.isEmpty() && !password())
-        m_swipeAlternative = Correction{committed, capitalizeForSentenceStart(twin, committed.size() + 1)};
+    // Otherwise offer the glide's runner-up word, as Gboard does: one tap
+    // swaps it in.
+    QString other = m_dictionary.apostropheTwin(word);
+    if (other.isEmpty()) {
+        for (const QString &alt : alternatives) {
+            if (alt.compare(word, Qt::CaseInsensitive) == 0)
+                continue;
+            const QString altBase = m_dictionary.contraction(alt.toLower()).isEmpty() ? alt : m_dictionary.contraction(alt.toLower());
+            QString cased = pronounI(altBase);
+            if (cased.isEmpty())
+                cased = m_dictionary.specialCasing(altBase);
+            other = cased.isEmpty() ? altBase : cased;
+            break;
+        }
+    }
+    if (!other.isEmpty() && !password())
+        m_swipeAlternative = Correction{committed, capitalizeForSentenceStart(other, committed.size() + 1)};
     else
         m_swipeAlternative.reset();
     recordCommittedWord(committed);

@@ -57,7 +57,8 @@ public:
     Q_INVOKABLE void backspace();
     Q_INVOKABLE void deleteWord();
     Q_INVOKABLE void enter();
-    Q_INVOKABLE void swipeWord(const QString &word);
+    // alternatives: the glide's runner-up words, best first, for the strip.
+    Q_INVOKABLE void swipeWord(const QString &word, const QStringList &alternatives = {});
     Q_INVOKABLE void moveCursor(int columns, int lines);
     Q_INVOKABLE void pickSuggestion(int index);
     Q_INVOKABLE void toggleShift();

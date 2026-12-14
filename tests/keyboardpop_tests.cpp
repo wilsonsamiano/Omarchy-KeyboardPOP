@@ -9,6 +9,9 @@
 #include "keyboardview.h"
 #include "personal.h"
 #include "swipe.h"
+
+#include <QRegularExpression>
+#include <random>
 #include "textsink.h"
 #include "theme.h"
 #include "translator.h"
@@ -269,6 +272,102 @@ private slots:
         QCOMPARE(glide("keyboard"), QString("keyboard"));
         QCOMPARE(glide("world"), QString("world"));
         QCOMPARE(glide("people"), QString("people"));
+        // Wilson, Dec 14, 2026, Surface Go 2: "works" came out "wishes".
+        QCOMPARE(glide("works"), QString("works"));
+        QCOMPARE(glide("the"), QString("the"));
+    }
+
+    // Simulated human glides (the same model as PressPop's
+    // SwipeAccuracyTest): each key aimed at with some scatter, the whole
+    // glide landing a little low, corners cut, touch events every 8-32% of
+    // a key. Run on this keyboard's own layout, phone and tablet shaped.
+    // Measured Dec 14, 2026 on the 300 most common words at 0.3-key
+    // scatter: old matcher 75% (phone) / 71% (tablet), new 95% / 93%.
+    double glideAccuracy(QSizeF size, double sigma, int count) {
+        KeyboardView view;
+        view.setSize(size);
+        SwipeTrace trace;
+        for (const auto &placed : view.keys())
+            if (placed.key.output.size() == 1 && placed.key.output[0].isLetter()) {
+                trace.centers.insert(placed.key.output[0].toLower(), placed.rect.center());
+                trace.keyWidth = std::min(placed.rect.width(), placed.rect.height());
+            }
+        const QPointF q = trace.centers.value('q'), p = trace.centers.value('p'), a = trace.centers.value('a');
+        const double w = (p.x() - q.x()) / 9, h = a.y() - q.y();
+        std::mt19937 rng(42);
+        std::normal_distribution<double> gauss;
+        std::uniform_real_distribution<double> uni;
+        int ok = 0, tested = 0;
+        for (const QString &word : dictionary->swipeWordsLower()) {
+            if (tested >= count)
+                break;
+            QString letters;
+            for (QChar c : word)
+                if (c >= 'a' && c <= 'z' && (letters.isEmpty() || letters.back() != c))
+                    letters += c;
+            if (word.size() < 2 || letters.size() != word.size() - word.count(QRegularExpression("(.)(?=\\1)")))
+                continue;
+            if (letters.size() < 2)
+                continue;
+            ++tested;
+            const double bx = gauss(rng) * .08 * w, by = (.10 + gauss(rng) * .08) * h;
+            QVector<QPointF> aim;
+            for (int i = 0; i < letters.size(); ++i) {
+                const double e = (i == 0 || i == letters.size() - 1) ? .75 : 1.0;
+                const QPointF c = trace.centers.value(letters[i]);
+                aim << QPointF(c.x() + bx + gauss(rng) * sigma * e * w, c.y() + by + gauss(rng) * sigma * e * h * .8);
+            }
+            // Smooth curve through the aimed points, then cut corners.
+            QVector<QPointF> dense;
+            for (int i = 0; i + 1 < aim.size(); ++i) {
+                const QPointF p0 = aim[std::max(0, i - 1)], p1 = aim[i], p2 = aim[i + 1],
+                              p3 = aim[std::min<int>(aim.size() - 1, i + 2)];
+                for (int s = 0; s < 20; ++s) {
+                    const double t = s / 20.0, t2 = t * t, t3 = t2 * t;
+                    dense << .5 * (2 * p1 + (p2 - p0) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2
+                                   + (3 * p1 - p0 - 3 * p2 + p3) * t3);
+                }
+            }
+            dense << aim.last();
+            double len = 0;
+            for (int i = 1; i < dense.size(); ++i)
+                len += QLineF(dense[i - 1], dense[i]).length();
+            const QVector<QPointF> even = resamplePath(dense, std::max(10, int(len / (w / 20))));
+            const int win = std::max(1, int((uni(rng) * .5 + .2) * 10));
+            trace.points.clear();
+            trace.times.clear();
+            double walked = 0, next = (.2 + uni(rng) * .6) * w;
+            qint64 time = 0;
+            for (int i = 0; i < even.size(); ++i) {
+                QPointF pt = even[i];
+                if (i > 0 && i < even.size() - 1) {
+                    QPointF sum;
+                    const int lo = std::max(0, i - win), hi = std::min<int>(even.size() - 1, i + win);
+                    for (int k = lo; k <= hi; ++k)
+                        sum += even[k];
+                    pt = sum / (hi - lo + 1);
+                }
+                if (i > 0)
+                    walked += QLineF(even[i - 1], even[i]).length();
+                if (i == 0 || walked >= next || i == even.size() - 1) {
+                    trace.points << pt;
+                    trace.times << (time += 8);
+                    walked = 0;
+                    next = (.2 + uni(rng) * .6) * w;
+                }
+            }
+            if (matchSwipeShape(trace, *dictionary) == word)
+                ++ok;
+        }
+        return 100.0 * ok / tested;
+    }
+
+    void glidesLandOnPhoneAndTablet() {
+        const double phone = glideAccuracy(QSizeF(400, 220), .3, 300);
+        const double tablet = glideAccuracy(QSizeF(1200, 300), .3, 300);
+        qInfo("glide accuracy: phone %.1f%%, tablet %.1f%%", phone, tablet);
+        QVERIFY2(phone >= 88, qPrintable(QString::number(phone)));
+        QVERIFY2(tablet >= 88, qPrintable(QString::number(tablet)));
     }
 
     void resamplesEvenly() {

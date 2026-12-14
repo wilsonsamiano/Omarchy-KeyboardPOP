@@ -1,10 +1,10 @@
-// Ported from PressPop Keyboard's KeyboardView.shapeMatch() (MIT, Wilson
-// Samiano). Distances are in logical pixels, which on the desktop play the
-// part Android's dp did.
+// Glide (swipe) typing: the same decoder as PressPop Keyboard's
+// SwipeDecoder.kt (MIT, Wilson Samiano).
 #include "swipe.h"
 
 #include "dictionary.h"
 
+#include <QMap>
 #include <QSet>
 #include <algorithm>
 #include <cmath>
@@ -22,66 +22,6 @@ double pathLength(const QVector<QPointF> &points) {
         total += distance(points[i], points[i - 1]);
     return total;
 }
-
-double pointToSegment(QPointF p, QPointF a, QPointF b) {
-    const double dx = b.x() - a.x(), dy = b.y() - a.y();
-    const double lengthSquared = dx * dx + dy * dy;
-    double t = lengthSquared == 0 ? 0 : ((p.x() - a.x()) * dx + (p.y() - a.y()) * dy) / lengthSquared;
-    t = std::clamp(t, 0.0, 1.0);
-    return distance(p, QPointF(a.x() + t * dx, a.y() + t * dy));
-}
-
-// Symmetric mean distance from each path's points to the other path.
-double chamfer(const QVector<QPointF> &actual, const QVector<QPointF> &candidate) {
-    if (actual.isEmpty() || candidate.isEmpty())
-        return std::numeric_limits<double>::max();
-    double sumActual = 0;
-    for (QPointF p : actual) {
-        double best = std::numeric_limits<double>::max();
-        for (int i = 1; i < candidate.size(); ++i)
-            best = std::min(best, pointToSegment(p, candidate[i - 1], candidate[i]));
-        if (candidate.size() == 1)
-            best = distance(p, candidate[0]);
-        sumActual += best;
-    }
-    double sumCandidate = 0;
-    for (QPointF p : candidate) {
-        double best = std::numeric_limits<double>::max();
-        for (int i = 1; i < actual.size(); ++i)
-            best = std::min(best, pointToSegment(p, actual[i - 1], actual[i]));
-        sumCandidate += best;
-    }
-    return (sumActual / actual.size() + sumCandidate / candidate.size()) / 2;
-}
-
-QVector<QPointF> smoothOnce(const QVector<QPointF> &points) {
-    if (points.size() < 3)
-        return points;
-    QVector<QPointF> out{points.first()};
-    for (int i = 1; i < points.size() - 1; ++i)
-        out << (points[i - 1] + points[i] * 2 + points[i + 1]) / 4;
-    out << points.last();
-    return out;
-}
-
-QString nearestLetter(QPointF p, const QHash<QChar, QPointF> &centers, double *bestDistance) {
-    QString letter;
-    *bestDistance = std::numeric_limits<double>::max();
-    for (auto it = centers.begin(); it != centers.end(); ++it) {
-        const double d = distance(p, it.value());
-        if (d < *bestDistance) {
-            *bestDistance = d;
-            letter = it.key();
-        }
-    }
-    return letter;
-}
-
-struct Scored {
-    QString word;
-    double geometry;
-    double rescore;
-};
 
 } // namespace
 
@@ -110,197 +50,242 @@ QVector<QPointF> resamplePath(const QVector<QPointF> &points, int n) {
     return out;
 }
 
-QString matchSwipeShape(const SwipeTrace &trace, const Dictionary &dictionary) {
-    const auto &points = trace.points;
-    const auto &centers = trace.centers;
-    const double keyWidth = trace.keyWidth;
-    if (points.size() < 2 || centers.isEmpty() || keyWidth <= 0)
-        return {};
+// ---- The decoder --------------------------------------------------------
+//
+// Dec 2026 rewrite (Wilson: "most words I swipe are wrong versus iOS and
+// Android"), the same decoder as PressPop's SwipeDecoder.kt, where it is
+// benchmarked (SwipeAccuracyTest). The old matcher scored an order-blind
+// shape distance, kept only the best few shapes before word frequency
+// counted, and dropped anything past a fixed threshold. This one is the
+// standard probabilistic approach (SHARK2-style), in key units so it works
+// on any screen:
+//   cost = letter alignment (each letter, in order, against the closest
+//          point of the glide)
+//        + coverage (every part of the glide near the word's key path)
+//        + point-by-point shape + path length + precise first/last letters
+//        + log word frequency - sentence context bonus.
+// Lowest cost wins; the next ones are offered in the strip.
 
-    // Where the glide starts is its most reliable part; where it lifts is next.
-    double startDistance = 0, liftDistance = 0;
-    QString startLetter = nearestLetter(points.first(), centers, &startDistance);
-    QString liftLetter = nearestLetter(points.last(), centers, &liftDistance);
-    if (startDistance > keyWidth * .9)
-        startLetter.clear();
-    if (liftDistance > keyWidth * .9)
-        liftLetter.clear();
+namespace {
 
-    const QVector<QPointF> smoothed = smoothOnce(smoothOnce(points));
-    const QVector<QPointF> actual = resamplePath(smoothed, 32);
-    const double actualLength = pathLength(smoothed);
-    if (actualLength <= 0)
-        return {};
+constexpr int Samples = 48;
+constexpr double SigmaAlign = .6;   // letter-to-glide distance
+constexpr double SigmaCover = .42;  // glide-to-word-path distance
+constexpr double CoverWeight = 10;  // effective points for coverage
+constexpr double PropWeight = 2;    // point-by-point shape
+constexpr double SigmaProp = .6;
+constexpr double SigmaEnd = .4;     // first/last letter vs touch-down/lift
+constexpr double SigmaLength = .15; // log ratio of path lengths
+constexpr double EndRadius = 1.25;  // how far from the landing key a word may start
+constexpr double PersonalRank = 150;
+constexpr double MaxLetterError = 1.6;
 
-    // A fast glide cuts corners, so its point order counts for less.
-    const qint64 duration = trace.times.size() >= 2 ? std::max<qint64>(1, trace.times.last() - trace.times.first()) : 0;
-    const bool fast = duration > 0 && actualLength / double(duration) > 1.2;
-    const double orderedWeight = fast ? .15 : .30;
-    const double chamferWeight = 1 - orderedWeight;
+QVector<QPointF> smoothOnce(const QVector<QPointF> &points) {
+    if (points.size() < 3)
+        return points;
+    QVector<QPointF> out{points.first()};
+    for (int i = 1; i < points.size() - 1; ++i)
+        out << (points[i - 1] + points[i] * 2 + points[i + 1]) / 4;
+    out << points.last();
+    return out;
+}
 
-    // A finger that rests on a key mid-glide (180 ms or more) usually means
-    // a double letter there.
-    QSet<QString> dwelled;
-    if (trace.times.size() == points.size() && points.size() >= 3) {
-        QString runLetter;
-        qint64 runStart = 0, runLast = 0;
-        auto flushRun = [&] {
-            if (!runLetter.isEmpty() && runLast - runStart >= 180)
-                dwelled.insert(runLetter);
-        };
-        for (int i = 0; i < points.size(); ++i) {
-            double d = 0;
-            QString near = nearestLetter(points[i], centers, &d);
-            if (d > keyWidth * .5 || i == 0 || i == points.size() - 1)
-                near.clear();
-            if (near == runLetter) {
-                runLast = trace.times[i];
-            } else {
-                flushRun();
-                runLetter = near;
-                runStart = runLast = trace.times[i];
-            }
-        }
-        flushRun();
+double d2(QPointF a, QPointF b) {
+    const double dx = a.x() - b.x(), dy = a.y() - b.y();
+    return dx * dx + dy * dy;
+}
+
+double segmentD2(QPointF p, QPointF a, QPointF b) {
+    const double dx = b.x() - a.x(), dy = b.y() - a.y();
+    const double l = dx * dx + dy * dy;
+    const double t = l == 0 ? 0 : std::clamp(((p.x() - a.x()) * dx + (p.y() - a.y()) * dy) / l, 0.0, 1.0);
+    return d2(p, QPointF(a.x() + t * dx, a.y() + t * dy));
+}
+
+// Key-center path of a word; doubled letters collapse, non-letters skip.
+bool wordTemplate(const QString &word, const QHash<QChar, QPointF> &keys, QVector<QPointF> *out) {
+    out->clear();
+    QChar last;
+    for (QChar c : word) {
+        if (!c.isLetter() || c == last)
+            continue;
+        const auto it = keys.find(c);
+        if (it == keys.end())
+            return false;
+        out->push_back(it.value());
+        last = c;
     }
+    return out->size() >= 2;
+}
 
-    const QStringList &dictionaryWords = dictionary.swipeWords();
-    const QStringList &dictionaryLower = dictionary.swipeWordsLower();
-    QSet<QString> personalSet;
-    QStringList personalList, personalLower;
-    for (const QString &w : trace.personalWords) {
-        const QString lower = w.toLower();
-        if (!personalSet.contains(lower)) {
-            personalSet.insert(lower);
-            personalList << w;
-            personalLower << lower;
+// Letters matched in order to the glide; first pinned to the touch-down
+// point and last to the lift. Sum of squared distances.
+double alignCost(const QVector<QPointF> &t, const QVector<QPointF> &g) {
+    const int n = g.size();
+    const double inf = std::numeric_limits<double>::max();
+    QVector<double> prev(n, inf), cur(n);
+    prev[0] = d2(t[0], g[0]);
+    for (int i = 1; i < t.size(); ++i) {
+        double runMin = inf;
+        for (int j = 0; j < n; ++j) {
+            runMin = std::min(runMin, prev[j]);
+            cur[j] = runMin == inf ? inf : runMin + d2(t[i], g[j]);
         }
+        std::swap(prev, cur);
     }
-    const QStringList bigramNext = dictionary.bigramNext(trace.previousWord.toLower());
-    QHash<QString, int> contextRank;
-    for (int i = 0; i < trace.contextWords.size(); ++i)
-        if (!contextRank.contains(trace.contextWords[i].toLower()))
-            contextRank.insert(trace.contextWords[i].toLower(), i);
+    return prev[n - 1];
+}
 
-    auto scoreCandidates = [&](const QSet<QString> *allowedStarts) {
-        QVector<Scored> out;
-        const int personalCount = personalList.size();
-        for (int index = 0; index < personalCount + dictionaryWords.size(); ++index) {
-            QString candidate, lower;
-            if (index < personalCount) {
-                candidate = personalList[index];
-                lower = personalLower[index];
-            } else {
-                lower = dictionaryLower[index - personalCount];
-                if (personalSet.contains(lower))
-                    continue;
-                candidate = dictionaryWords[index - personalCount];
+double coverCost(const QVector<QPointF> &g, const QVector<QPointF> &t) {
+    double sum = 0;
+    for (QPointF p : g) {
+        double best = std::numeric_limits<double>::max();
+        for (int i = 1; i < t.size(); ++i)
+            best = std::min(best, segmentD2(p, t[i - 1], t[i]));
+        sum += std::min(best, 4.0);
+    }
+    return sum / g.size();
+}
+
+// Key pitch across and down, from the letter centers themselves.
+QPointF keyPitch(const QHash<QChar, QPointF> &centers, double fallback) {
+    QMap<int, QVector<double>> rows; // rounded y -> x positions
+    for (auto it = centers.begin(); it != centers.end(); ++it)
+        rows[qRound(it.value().y())] << it.value().x();
+    QVector<double> across;
+    for (auto &xs : rows) {
+        if (xs.size() < 2)
+            continue;
+        std::sort(xs.begin(), xs.end());
+        across << (xs.last() - xs.first()) / (xs.size() - 1);
+    }
+    std::sort(across.begin(), across.end());
+    const double w = across.isEmpty() ? fallback : across[across.size() / 2];
+    const double h = rows.size() >= 2 ? double(rows.lastKey() - rows.firstKey()) / (rows.size() - 1) : fallback;
+    return QPointF(w, h);
+}
+
+struct Ranked {
+    QString word;
+    double cost;
+};
+
+} // namespace
+
+QStringList matchSwipeShapes(const SwipeTrace &trace, const Dictionary &dictionary, int maxResults) {
+    if (trace.points.size() < 2 || trace.centers.size() < 2)
+        return {};
+    const QPointF pitch = keyPitch(trace.centers, trace.keyWidth);
+    const double kw = pitch.x(), kh = pitch.y();
+    if (kw <= 0 || kh <= 0)
+        return {};
+    auto toKeys = [&](QPointF p) { return QPointF(p.x() / kw, p.y() / kh); };
+    QHash<QChar, QPointF> keys;
+    for (auto it = trace.centers.begin(); it != trace.centers.end(); ++it)
+        keys.insert(it.key().toLower(), toKeys(it.value()));
+    QVector<QPointF> norm;
+    norm.reserve(trace.points.size());
+    for (QPointF p : trace.points)
+        norm << toKeys(p);
+    const QVector<QPointF> glide = smoothOnce(resamplePath(norm, Samples));
+    const double glideLength = pathLength(norm);
+    const QPointF g0 = glide.first(), gN = glide.last();
+
+    auto near = [&](QPointF p) {
+        QSet<QChar> out;
+        QChar nearest;
+        double best = std::numeric_limits<double>::max();
+        for (auto it = keys.begin(); it != keys.end(); ++it) {
+            const double d = distance(it.value(), p);
+            if (d <= EndRadius)
+                out.insert(it.key());
+            if (d < best) {
+                best = d;
+                nearest = it.key();
             }
-            if (lower.isEmpty() || (allowedStarts && !allowedStarts->contains(QString(lower[0]))))
-                continue;
-            if (candidate.size() < 2)
-                continue;
-
-            // The ideal glide for this word: key center to key center.
-            QVector<QPointF> path;
-            bool ok = true;
-            for (QChar c : lower) {
-                if (!c.isLetter())
-                    continue;
-                const auto center = centers.constFind(c);
-                if (center == centers.constEnd()) {
-                    ok = false;
-                    break;
-                }
-                if (path.isEmpty() || distance(*center, path.last()) > 1)
-                    path << *center;
-            }
-            if (!ok || path.size() < 2)
-                continue;
-            const double candidateLength = pathLength(path);
-            if (candidateLength > actualLength * 1.6 || candidateLength < actualLength * .25)
-                continue;
-
-            const QVector<QPointF> ordered = resamplePath(path, 32);
-            double orderedSum = 0;
-            for (int i = 0; i < actual.size(); ++i)
-                orderedSum += distance(actual[i], ordered[i]);
-            const double geometry = chamfer(actual, path) * chamferWeight + orderedSum / actual.size() * orderedWeight;
-
-            // Familiar words get a head start in key widths.
-            double rescore = geometry;
-            if (personalSet.contains(lower))
-                rescore -= keyWidth * .30;
-            const int rank = dictionary.rankOf(lower);
-            if (rank >= 0 && rank < 500)
-                rescore -= keyWidth * .25;
-            else if (rank >= 0 && rank < 4000)
-                rescore -= keyWidth * .12;
-            if (contextRank.contains(lower))
-                rescore -= keyWidth * (contextRank.value(lower) < 3 ? .40 : .30);
-            else if (bigramNext.contains(lower))
-                rescore -= keyWidth * .30;
-            for (const QString &letter : dwelled)
-                if (lower.contains(letter + letter)) {
-                    rescore -= keyWidth * .25;
-                    break;
-                }
-            out.push_back({candidate, geometry, rescore});
         }
-        std::sort(out.begin(), out.end(), [](const Scored &a, const Scored &b) { return a.geometry < b.geometry; });
-        if (out.size() > 8)
-            out.resize(8);
+        if (out.isEmpty())
+            out.insert(nearest);
         return out;
     };
+    const QSet<QChar> starts = near(g0), ends = near(gN);
 
-    const double thresholdNormal = keyWidth * .90, thresholdLift = keyWidth * 1.05;
-    auto endsOnLift = [&](const Scored &s) { return !liftLetter.isEmpty() && s.word.toLower().endsWith(liftLetter); };
-    auto pickFrom = [&](const QVector<Scored> &scored) -> std::optional<Scored> {
-        QVector<Scored> passing;
-        for (const Scored &s : scored)
-            if (s.geometry <= thresholdLift)
-                passing << s;
-        if (passing.isEmpty())
-            return std::nullopt;
-        Scored best = *std::min_element(passing.begin(), passing.end(),
-                                        [](const Scored &a, const Scored &b) { return a.rescore < b.rescore; });
-        if (best.geometry > thresholdNormal && !endsOnLift(best))
-            return std::nullopt;
-        // Prefer a word that ends where the finger lifted when it's close.
-        std::optional<Scored> liftCandidate;
-        for (const Scored &s : passing)
-            if (endsOnLift(s) && (!liftCandidate || s.rescore < liftCandidate->rescore))
-                liftCandidate = s;
-        if (liftCandidate && liftCandidate->word != best.word
-            && liftCandidate->rescore <= best.rescore + keyWidth * .45)
-            best = *liftCandidate;
-        return best;
+    // Sentence context: the backend's predictions in order, then bigrams.
+    QHash<QString, int> context;
+    for (int i = 0; i < trace.contextWords.size(); ++i)
+        if (!context.contains(trace.contextWords[i].toLower()))
+            context.insert(trace.contextWords[i].toLower(), i);
+    if (!trace.previousWord.isEmpty())
+        for (const QString &w : dictionary.bigramNext(trace.previousWord.toLower()))
+            if (!context.contains(w.toLower()))
+                context.insert(w.toLower(), 5);
+
+    QVector<Ranked> best;
+    QSet<QString> seen;
+    QVector<QPointF> tmpl;
+    auto consider = [&](const QString &display, const QString &lower, double rank) {
+        if (seen.contains(lower))
+            return;
+        seen.insert(lower);
+        QString letters;
+        for (QChar c : lower)
+            if (c.isLetter())
+                letters += c;
+        if (letters.size() < 2 || !starts.contains(letters.front()) || !ends.contains(letters.back()))
+            return;
+        if (!wordTemplate(lower, keys, &tmpl))
+            return;
+        const double tLen = pathLength(tmpl);
+        if (tLen > glideLength * 2.2 + 1.5 || tLen < glideLength * .35 - 1.5)
+            return;
+        const double align = alignCost(tmpl, glide);
+        if (std::sqrt(align / tmpl.size()) > MaxLetterError)
+            return;
+        double cost = align / (2 * SigmaAlign * SigmaAlign)
+                      + CoverWeight * coverCost(glide, tmpl) / (2 * SigmaCover * SigmaCover)
+                      + (d2(tmpl.first(), g0) + d2(tmpl.last(), gN)) / (2 * SigmaEnd * SigmaEnd);
+        const QVector<QPointF> along = resamplePath(tmpl, Samples);
+        double ps = 0;
+        for (int j = 0; j < Samples; ++j)
+            ps += std::min(d2(along[j], glide[j]), 4.0);
+        cost += PropWeight * (ps / Samples) / (2 * SigmaProp * SigmaProp);
+        const double lr = std::log((tLen + .5) / (glideLength + .5));
+        cost += lr * lr / (2 * SigmaLength * SigmaLength);
+        cost += std::log(rank + 30);
+        const auto ctx = context.constFind(lower);
+        if (ctx != context.constEnd())
+            cost -= ctx.value() < 3 ? 2.2 : 1.4;
+        int i = best.size();
+        while (i > 0 && best[i - 1].cost > cost)
+            --i;
+        if (i >= maxResults)
+            return;
+        best.insert(i, Ranked{display, cost});
+        if (best.size() > maxResults)
+            best.removeLast();
     };
 
-    std::optional<Scored> picked;
-    if (startLetter.isEmpty()) {
-        picked = pickFrom(scoreCandidates(nullptr));
-    } else {
-        const QSet<QString> first{startLetter};
-        picked = pickFrom(scoreCandidates(&first));
-        if (!picked) {
-            // The glide may have started on the edge of a neighbouring key.
-            QVector<QPair<double, QString>> near;
-            for (auto it = centers.begin(); it != centers.end(); ++it) {
-                const double d = distance(it.value(), points.first());
-                if (d <= keyWidth * 1.2 && QString(it.key()) != startLetter)
-                    near.push_back({d, QString(it.key())});
-            }
-            std::sort(near.begin(), near.end());
-            QSet<QString> neighbours;
-            for (int i = 0; i < near.size() && i < 3; ++i)
-                neighbours.insert(near[i].second);
-            if (!neighbours.isEmpty())
-                picked = pickFrom(scoreCandidates(&neighbours));
-        }
+    // Personal words first so their stored casing wins; a learned word that
+    // is also a common dictionary word keeps its rank.
+    for (const QString &w : trace.personalWords) {
+        const QString lower = w.toLower();
+        const int rank = dictionary.rankOf(lower);
+        consider(w, lower, rank >= 0 ? std::min<double>(rank, PersonalRank) : PersonalRank);
     }
-    if (!picked)
-        return {};
-    const bool ok = picked->geometry <= thresholdNormal || (endsOnLift(*picked) && picked->geometry <= thresholdLift);
-    return ok ? picked->word : QString();
+    const QStringList &words = dictionary.swipeWords();
+    const QStringList &lower = dictionary.swipeWordsLower();
+    for (int i = 0; i < lower.size(); ++i) {
+        const QString &w = lower[i];
+        if (w.size() < 2 || !starts.contains(w.front()))
+            continue;
+        consider(words[i], w, i);
+    }
+    QStringList out;
+    for (const Ranked &r : best)
+        out << r.word;
+    return out;
+}
+
+QString matchSwipeShape(const SwipeTrace &trace, const Dictionary &dictionary) {
+    return matchSwipeShapes(trace, dictionary, 1).value(0);
 }
