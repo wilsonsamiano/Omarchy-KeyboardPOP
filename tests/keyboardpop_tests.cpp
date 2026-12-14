@@ -282,7 +282,7 @@ private slots:
     // glide landing a little low, corners cut, touch events every 8-32% of
     // a key. Run on this keyboard's own layout, phone and tablet shaped.
     // Measured Dec 14, 2026 on the 300 most common words at 0.3-key
-    // scatter: old matcher 75% (phone) / 71% (tablet), new 95% / 93%.
+    // scatter: old matcher 84% (phone) / 79% (tablet), new 95% / 96%.
     double glideAccuracy(QSizeF size, double sigma, int count) {
         KeyboardView view;
         view.setSize(size);
