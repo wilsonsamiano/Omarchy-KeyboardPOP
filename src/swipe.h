@@ -18,8 +18,10 @@ struct SwipeTrace {
     QStringList personalWords;
 };
 
-// The word whose key-to-key path best matches the trace's shape, ported
-// from PressPop's KeyboardView.shapeMatch(); empty when nothing is close.
+// The words a glide most likely spells, best first (the same decoder as
+// PressPop's SwipeDecoder.kt); empty when nothing is close.
+QStringList matchSwipeShapes(const SwipeTrace &trace, const Dictionary &dictionary, int maxResults = 3);
+// Just the best one.
 QString matchSwipeShape(const SwipeTrace &trace, const Dictionary &dictionary);
 
 // Path helpers, public for tests.
