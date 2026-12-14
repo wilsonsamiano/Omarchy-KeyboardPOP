@@ -56,6 +56,20 @@ bool isWordCharacter(QChar c) {
 }
 
 const QString Punctuation = QStringLiteral(".,!?;:");
+// Marks that close what comes before them: never a space in front.
+const QString ClosingMarks = QStringLiteral(".,!?;:)]}");
+
+// Double-tap Space ends a sentence only right after a word or a number:
+// after "hi, " it would give "hi,. ", and in an empty field a lone ". ".
+bool endsWithWordThenSpaces(const std::optional<QString> &text) {
+    if (!text)
+        return true; // can't see the field: keep the old behaviour
+    const QString trimmed = trimEnd(*text, " ");
+    if (trimmed.size() == text->size() || trimmed.isEmpty())
+        return false;
+    const QChar last = trimmed.back();
+    return last.isLetterOrNumber() || last == '\'' || last == '"' || last == ')';
+}
 
 } // namespace
 
@@ -122,6 +136,19 @@ void Backend::reset() {
 }
 
 void Backend::contextChanged() {
+    // The cursor moved, or the app changed the text: a word in progress
+    // that is no longer right before the cursor is over, so its
+    // suggestions and Space fixes can't land somewhere else.
+    if (!m_typed.isEmpty()) {
+        const auto text = before();
+        if (text && !text->endsWith(m_typed, Qt::CaseInsensitive)) {
+            m_typed.clear();
+            m_pending.reset();
+            m_lastCorrected.reset();
+            m_swipeAlternative.reset();
+            m_autoSpaced = false;
+        }
+    }
     updateAutoShift();
     refresh();
 }
@@ -229,6 +256,16 @@ QString Backend::applyShift(const QString &word) {
     return word;
 }
 
+int Backend::trailingSpaces() const {
+    const auto text = before();
+    if (!text)
+        return 0;
+    int n = 0;
+    while (n < text->size() && text->at(text->size() - 1 - n) == ' ')
+        ++n;
+    return n;
+}
+
 void Backend::replaceBefore(int characters, const QString &text) {
     m_sink->deleteBefore(characters);
     m_sink->commitText(text);
@@ -268,6 +305,25 @@ bool Backend::offerRealWordFix(const QString &word) {
     const QString special = m_dictionary.specialCasing(alternative);
     m_pending = Correction{word, special.isEmpty() ? capitalizeForSentenceStart(alternative, word.size()) : special};
     return true;
+}
+
+// The fix Space applies by itself, cased for where it lands, or empty.
+// Never in password, e-mail, URL, or terminal fields, and never for a
+// capitalized word mid-sentence, which is most likely a name.
+QString Backend::confidentFix(const QString &word) const {
+    if (word.isEmpty() || password() || !m_sink->wantsAutocorrection())
+        return {};
+    const QString fix = m_dictionary.confidentCorrection(word, m_personal.allWords());
+    if (fix.isEmpty())
+        return {};
+    if (word[0].isUpper()) {
+        const auto text = before();
+        if (!text || !isCapitalizeStart(text->left(text->size() - std::min<qsizetype>(word.size(), text->size()))))
+            return {};
+    }
+    const QString special = m_dictionary.specialCasing(fix.toLower());
+    const QString cased = !special.isEmpty() ? special : word[0].isUpper() ? capitalizeFirst(fix) : fix;
+    return cased == word ? QString() : cased;
 }
 
 // The word just typed is complete (Space, Enter, punctuation): fix what is
@@ -310,8 +366,17 @@ QString Backend::finishWord() {
     const bool innerCapital = std::any_of(check.begin() + std::min<qsizetype>(1, check.size()), check.end(),
                                           [](QChar c) { return c.isUpper(); });
     if (!m_dictionary.isWord(check) && !m_personal.isPersonal(check) && isAscii(check) && !innerCapital) {
-        // Suggested in the strip, never replaced: a tap applies it, and
-        // turning it down counts towards learning the word.
+        // A clear typo is fixed right away (Wilson, Dec 2026: "only
+        // confident fixes, one-tap undo"); the typed word stays in the
+        // left slot, and Delete or a tap on it puts it back and learns it.
+        const QString fixed = confidentFix(check);
+        if (!fixed.isEmpty()) {
+            replaceBefore(check.size(), fixed);
+            m_lastCorrected = Correction{check, fixed};
+            return fixed;
+        }
+        // Anything less sure is suggested in the strip, never replaced: a
+        // tap applies it, and turning it down counts towards learning it.
         const QString correction = m_dictionary.bestCorrection(check, m_personal.allWords());
         if (!correction.isEmpty()) {
             const QString correctionCasing = m_dictionary.specialCasing(correction);
@@ -363,6 +428,13 @@ void Backend::typeCharacter(const QString &text) {
         if (m_autoSpaced && Punctuation.contains(first) && text.size() == 1) {
             m_sink->deleteBefore(1);
             m_sink->commitText(text + ' ');
+        } else if (ClosingMarks.contains(first) && text.size() == 1 && !password()
+                   && trailingSpaces() > 0) {
+            // A Space typed by hand before a closing mark goes too, as on
+            // PressPop: "word ," reads "word,".
+            m_sink->deleteBefore(trailingSpaces());
+            m_sink->commitText(text);
+            m_autoSpaced = false;
         } else {
             m_sink->commitText(text);
             m_autoSpaced = false;
@@ -377,7 +449,7 @@ void Backend::space() {
         return;
     const qint64 t = now();
     // Double-tap Space ends the sentence.
-    if (m_typed.isEmpty() && t - m_lastSpace < 400 && !password()) {
+    if (m_typed.isEmpty() && t - m_lastSpace < 400 && !password() && endsWithWordThenSpaces(before())) {
         int spaces = 1;
         if (const auto text = before()) {
             int trailing = 0;

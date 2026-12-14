@@ -87,10 +87,26 @@ private slots:
     void correctsTyposByKeyboardDistance() {
         QCOMPARE(dictionary->bestCorrection("teh"), QString("the"));
         QCOMPARE(dictionary->bestCorrection("keybaord"), QString("keyboard"));
-        QCOMPARE(dictionary->bestCorrection("helo"), QString("help")); // o and p are neighbours
+        QCOMPARE(dictionary->bestCorrection("helo"), QString("hello")); // a doubled letter typed once
+        QCOMPARE(dictionary->bestCorrection("realy"), QString("really"));
+        QCOMPARE(dictionary->bestCorrection("sory"), QString("sorry"));
+        QCOMPARE(dictionary->bestCorrection("finaly"), QString("finally"));
         QVERIFY(dictionary->bestCorrection("the").isEmpty());
         QVERIFY(dictionary->bestCorrection("café").isEmpty()); // accented words are left alone
         QCOMPARE(Dictionary::levenshtein("teh", "the"), 1);
+    }
+
+    void onlyClearFixesAreConfident() {
+        for (const auto &[typo, want] : std::vector<std::pair<QString, QString>>{
+                 {"teh", "the"}, {"adn", "and"}, {"jsut", "just"}, {"realy", "really"},
+                 {"occured", "occurred"}, {"becuase", "because"}, {"recieve", "receive"}})
+            QCOMPARE(dictionary->confidentCorrection(typo), want);
+        QVERIFY(dictionary->confidentCorrection("waht").isEmpty()); // what or want
+        QVERIFY(dictionary->confidentCorrection("hwo").isEmpty());  // who or how
+        for (const QString &w : {"texting", "googled", "emailing", "zoomed", "lol", "wifi", "whoa", "thx"})
+            QVERIFY2(dictionary->confidentCorrection(w).isEmpty(), qPrintable(w));
+        QVERIFY(dictionary->confidentCorrection("the").isEmpty());
+        QVERIFY(dictionary->confidentCorrection("guinard", {"Guinard"}).isEmpty());
     }
 
     void completesByFrequencyAndContext() {
@@ -361,18 +377,79 @@ private slots:
         QVERIFY(k->backend.shiftOn());
     }
 
-    void suggestsCorrectionsWithoutReplacing() {
+    void fixesClearTyposOnSpace() {
         auto k = keyboard();
         k->backend.toggleShift();
         k->type("see teh ");
-        QCOMPARE(k->field.text, QString("see teh "));
-        QCOMPARE(k->backend.suggestions().value(1), QString("the"));
-        k->backend.pickSuggestion(1);
         QCOMPARE(k->field.text, QString("see the "));
+        QCOMPARE(k->backend.suggestions().first(), QString("teh")); // one tap puts it back
+        k->backend.backspace();
+        QCOMPARE(k->field.text, QString("see teh "));
+        QVERIFY(k->personal.isPersonal("teh"));
         k->field.text.clear();
         k->backend.reset();
         k->type("teh ");
-        QCOMPARE(k->backend.suggestions().value(1), QString("The")); // a sentence start
+        QCOMPARE(k->field.text, QString("teh ")); // learned: left alone now
+        auto fresh = keyboard();
+        fresh->type("Teh ");
+        QCOMPARE(fresh->field.text, QString("The ")); // a sentence start keeps its capital
+    }
+
+    void suggestsUnsureFixesWithoutReplacing() {
+        auto k = keyboard();
+        k->backend.toggleShift();
+        k->type("see waht ");
+        QCOMPARE(k->field.text, QString("see waht ")); // what or want?
+        QCOMPARE(k->backend.suggestions().value(1), QString("what"));
+        k->backend.pickSuggestion(1);
+        QCOMPARE(k->field.text, QString("see what "));
+    }
+
+    void neverFixesInPasswordsOrNames() {
+        auto k = keyboard();
+        k->field.secret = true;
+        k->type("teh ");
+        QCOMPARE(k->field.text, QString("teh "));
+        auto n = keyboard();
+        n->backend.toggleShift();
+        n->type("ask Teh ");
+        QCOMPARE(n->field.text, QString("ask Teh ")); // a capital mid-sentence is a name
+    }
+
+    void doubleSpaceOnlyAfterAWord() {
+        auto k = keyboard();
+        k->backend.toggleShift();
+        k->type("hi,");
+        k->backend.space();
+        time += 200;
+        k->backend.space();
+        QCOMPARE(k->field.text, QString("hi,  "));
+        auto empty = keyboard();
+        empty->backend.space();
+        time += 200;
+        empty->backend.space();
+        QCOMPARE(empty->field.text, QString("  "));
+    }
+
+    void closingMarksDropTheSpaceBefore() {
+        auto k = keyboard();
+        k->backend.toggleShift();
+        k->type("well ,");
+        QCOMPARE(k->field.text, QString("well,"));
+        k->type(" ok .");
+        QCOMPARE(k->field.text, QString("well, ok."));
+    }
+
+    void movingTheCursorEndsTheWord() {
+        auto k = keyboard();
+        k->backend.toggleShift();
+        k->type("hello wor");
+        QCOMPARE(k->backend.suggestions().value(0), QString("wor"));
+        k->field.text = "hello "; // the cursor went somewhere else
+        k->backend.contextChanged();
+        QCOMPARE(k->backend.suggestions().value(0), QString());
+        k->type("i ");
+        QCOMPARE(k->field.text, QString("hello I "));
     }
 
     void completesTheWordBeingTyped() {

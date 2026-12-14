@@ -90,6 +90,8 @@ private:
     std::optional<QString> before() const;
     QString finishWord();
     void replaceBefore(int characters, const QString &text);
+    int trailingSpaces() const;
+    QString confidentFix(const QString &word) const;
     void recordCommittedWord(const QString &word);
     void learnWord(const QString &word);
     bool offerRealWordFix(const QString &word);

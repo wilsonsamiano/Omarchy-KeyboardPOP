@@ -10,6 +10,7 @@
 #include <QRegularExpression>
 #include <QTextStream>
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <vector>
 
@@ -256,7 +257,7 @@ int Dictionary::levenshtein(const QString &a, const QString &b) {
     return dp[a.size()][b.size()];
 }
 
-float Dictionary::weightedDistance(const QString &a, const QString &b, float limit) {
+float Dictionary::weightedDistance(const QString &a, const QString &b, float limit, float doubledLetterCost) {
     // Keyboard-aware OSA distance with three rolling rows and an early exit
     // once two consecutive rows are past the limit (a transposition reads
     // two rows back).
@@ -268,7 +269,11 @@ float Dictionary::weightedDistance(const QString &a, const QString &b, float lim
         cur[0] = float(i);
         float rowMin = cur[0];
         for (int j = 1; j <= m; ++j) {
-            float v = std::min({prev[j] + 1.f, cur[j - 1] + 1.f,
+            // A doubled letter typed once, or a single letter typed twice,
+            // is the most common slip there is.
+            const float extra = i > 1 && a[i - 1] == a[i - 2] ? doubledLetterCost : 1.f;
+            const float missing = j > 1 && b[j - 1] == b[j - 2] ? doubledLetterCost : 1.f;
+            float v = std::min({prev[j] + extra, cur[j - 1] + missing,
                                 prev[j - 1] + substitutionCost(a[i - 1], b[j - 1])});
             if (i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1])
                 v = std::min(v, prev2[j - 2] + .6f);
@@ -284,14 +289,36 @@ float Dictionary::weightedDistance(const QString &a, const QString &b, float lim
     return prev[m];
 }
 
-QString Dictionary::bestCorrection(const QString &word, const QStringList &personal,
-                                   const QStringList &boost) const {
+namespace {
+// Measured on the typo list in the tests (Dec 2026), shared with PressPop's
+// Dictionary.kt: a missed doubled letter at 0.4 took it from 89% to 95%.
+constexpr float DoubledLetterCost = .4f;
+constexpr float FrequencyWeight = .5f;
+constexpr float ConfidentMaxDistance = 1.f;
+constexpr int ConfidentMaxRank = 6000;
+constexpr float ConfidentMargin = .2f;
+constexpr float ConfidentRareMargin = .1f;
+// Everyday words the list lacks: suggested a fix at most, never replaced.
+const QSet<QString> &neverAutocorrect() {
+    static const QSet<QString> words{
+        "wifi", "irl", "thx", "vlog", "pwned", "lol", "lmao", "omg", "btw", "idk",
+        "tbh", "imo", "imho", "fyi", "asap", "brb", "ttyl", "lmk", "nvm", "ikr",
+        "smh", "rn", "tmrw", "tmr", "bday", "convo", "hmm", "hmmm", "woah", "whoa", "async",
+        "npm", "plz", "pls", "gonna", "wanna", "gotta", "kinda", "sorta", "dunno",
+        "lemme", "gimme", "yall", "ya", "yep", "nope", "nah", "yay", "ugh", "uhh",
+        "haha", "hahaha", "lolol", "xd", "jk", "np", "ty", "tysm", "ok", "okk", "kk"};
+    return words;
+}
+} // namespace
+
+std::optional<Dictionary::Ranked> Dictionary::rankCorrection(const QString &word, const QStringList &personal,
+                                                             const QStringList &boost) const {
     const QString w = word.toLower();
     if (w.size() < 3 || !isAscii(w) || m_wordSet.contains(w))
-        return {};
+        return std::nullopt;
     for (const QString &p : personal)
         if (p.toLower() == w)
-            return {};
+            return std::nullopt;
 
     // Frequency only breaks ties inside one edit-cost step: a two-edit word
     // never beats a one-edit word.
@@ -302,29 +329,95 @@ QString Dictionary::bestCorrection(const QString &word, const QStringList &perso
     for (const QString &b : boost)
         boostLower.insert(b.toLower());
 
-    QString best;
-    float bestScore = std::numeric_limits<float>::max();
+    Ranked best;
+    best.score = best.runnerUpScore = std::numeric_limits<float>::max();
+    best.runnerUpRank = INT_MAX;
     auto consider = [&](const QString &candidate, int rank, bool isPersonal) {
         const QString lower = candidate.toLower();
         if (std::abs(lower.size() - w.size()) > maxLengthGap)
             return;
-        const float distance = weightedDistance(w, lower, limit);
+        const float distance = weightedDistance(w, lower, limit, DoubledLetterCost);
         if (distance > limit)
             return;
-        const float frequencyPenalty = rank < 0 ? .5f : .5f * std::log(1.f + rank) / rankScale;
+        const float frequencyPenalty = rank < 0 ? FrequencyWeight : FrequencyWeight * std::log(1.f + rank) / rankScale;
         float score = distance + frequencyPenalty - (isPersonal ? .2f : 0.f);
         if (boostLower.contains(lower))
             score -= .35f;
-        if (score < bestScore) {
-            bestScore = score;
-            best = candidate;
+        const int effectiveRank = std::max(rank, 0);
+        if (!best.word.isEmpty() && best.word.toLower() == lower) {
+            // The same word twice (personal and dictionary) is no rival.
+            if (score < best.score) {
+                best.score = score;
+                best.distance = distance;
+                best.word = candidate;
+                best.rank = effectiveRank;
+            }
+            return;
+        }
+        if (score < best.score) {
+            best.runnerUpScore = best.score;
+            best.runnerUpRank = best.word.isEmpty() ? INT_MAX : best.rank;
+            best.score = score;
+            best.distance = distance;
+            best.word = candidate;
+            best.rank = effectiveRank;
+        } else if (score < best.runnerUpScore) {
+            best.runnerUpScore = score;
+            best.runnerUpRank = effectiveRank;
         }
     };
     for (const QString &p : personal)
         consider(p, -1, true);
     for (int i = 0; i < m_poolLower.size(); ++i)
         consider(m_poolOriginal[i], i, false);
+    if (best.word.isEmpty())
+        return std::nullopt;
     return best;
+}
+
+QString Dictionary::bestCorrection(const QString &word, const QStringList &personal,
+                                   const QStringList &boost) const {
+    const auto ranked = rankCorrection(word, personal, boost);
+    return ranked ? ranked->word : QString();
+}
+
+// A word the list lacks but that is a known word plus an ending ("texting",
+// "googled", "apps") is probably real, not a typo. A fix that keeps the same
+// stem and ending is still a spelling fix of that form ("occured").
+bool Dictionary::looksLikeInflection(const QString &w, const QString &fix) const {
+    static const QStringList endings{"ing", "ed", "d", "es", "s", "er", "ers", "y", "ly", "ies", "ied"};
+    static const QStringList verbEndings{"ing", "ed", "er", "ers"};
+    for (const QString &e : endings) {
+        if (w.size() - e.size() < 3 || !w.endsWith(e))
+            continue;
+        const QString stem = w.left(w.size() - e.size());
+        const bool known = m_wordSet.contains(stem)
+                           || (verbEndings.contains(e) && m_wordSet.contains(stem + 'e'))
+                           || ((e == "ies" || e == "ied") && m_wordSet.contains(stem + 'y'));
+        if (!known)
+            continue;
+        const bool sameForm = fix.startsWith(stem.left(stem.size() - 1)) && fix.endsWith(e);
+        if (!sameForm)
+            return true;
+    }
+    return false;
+}
+
+QString Dictionary::confidentCorrection(const QString &word, const QStringList &personal,
+                                        const QStringList &boost) const {
+    const QString w = word.toLower();
+    if (neverAutocorrect().contains(w))
+        return {};
+    const auto r = rankCorrection(word, personal, boost);
+    if (!r || looksLikeInflection(w, r->word.toLower()))
+        return {};
+    if (r->rank > ConfidentMaxRank || r->distance > ConfidentMaxDistance)
+        return {};
+    const float margin = r->runnerUpScore - r->score;
+    const bool rivalIsRare = qint64(r->runnerUpRank) > 8LL * r->rank + 5000;
+    if (margin < ConfidentMargin && !(rivalIsRare && margin >= ConfidentRareMargin))
+        return {};
+    return r->word;
 }
 
 QString Dictionary::contextualAlternative(const QString &word, const QStringList &predicted) const {

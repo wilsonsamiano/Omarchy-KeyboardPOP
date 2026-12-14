@@ -42,6 +42,7 @@ public:
     std::optional<QString> textBeforeCursor() const override;
     bool isPassword() const override;
     bool wantsAutoCapitalization() const override;
+    bool wantsAutocorrection() const override;
 
     // The keyboard was shown by hand: start from an empty, known context.
     void resetContext();

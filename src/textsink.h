@@ -30,4 +30,7 @@ public:
     virtual bool isPassword() const { return false; }
     // False in e-mail, URL, and number fields.
     virtual bool wantsAutoCapitalization() const { return true; }
+    // False in password, e-mail, URL, number, and terminal fields: Space
+    // never replaces a word there.
+    virtual bool wantsAutocorrection() const { return !isPassword(); }
 };
