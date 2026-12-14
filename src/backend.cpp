@@ -149,6 +149,11 @@ void Backend::toggleShift() {
 void Backend::updateAutoShift() {
     if (m_shiftLock || !m_sink || m_sink->isPassword() || !m_sink->wantsAutoCapitalization())
         return;
+    // A word in progress is never a sentence start. Apps can report the
+    // field's text a beat late, from before the first letter landed, which
+    // read as an empty field and capitalized the second letter too ("HEllo").
+    if (!m_typed.isEmpty())
+        return;
     const auto text = before();
     if (text && isCapitalizeStart(*text))
         setShift(true, false);

@@ -19,6 +19,8 @@ public:
     QString text;
     bool known = true;
     bool secret = false;
+    // What the app reports when it is a beat behind, if it is.
+    std::optional<QString> stale;
 
     void commitText(const QString &t) override { text += t; }
     void deleteBefore(int n) override { text.chop(std::min<qsizetype>(n, text.size())); }
@@ -29,6 +31,8 @@ public:
             text.chop(1);
     }
     std::optional<QString> textBeforeCursor() const override {
+        if (stale)
+            return stale;
         return known ? std::optional<QString>(text) : std::nullopt;
     }
     bool isPassword() const override { return secret; }
@@ -326,6 +330,19 @@ private slots:
         k->type("H");
         QVERIFY(!k->backend.shiftOn());
         k->type("i. ");
+        QVERIFY(k->backend.shiftOn());
+    }
+
+    void lateFieldTextKeepsSecondLetterLowercase() {
+        auto k = keyboard();
+        k->type("H");
+        // The app reports the field as it was before "H" landed.
+        k->field.stale = QString();
+        k->backend.contextChanged();
+        QVERIFY(!k->backend.shiftOn());
+        k->field.stale.reset();
+        k->type("ello. ");
+        QCOMPARE(k->field.text, QString("Hello. "));
         QVERIFY(k->backend.shiftOn());
     }
 
