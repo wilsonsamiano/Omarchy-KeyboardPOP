@@ -49,6 +49,10 @@ public:
     // Swipe candidates in frequency order, original casing and lowercase.
     const QStringList &swipeWords() const { return m_poolOriginal; }
     const QStringList &swipeWordsLower() const { return m_poolLower; }
+    // Rank for swipe scoring, same order: the list position, except that
+    // hand-added everyday words (swipe, don't, i'm...) count as ordinary.
+    const QVector<int> &swipeRanks() const { return m_swipeRanks; }
+    int swipeRankOf(const QString &lowerWord) const { return m_swipeRankOf.value(lowerWord, -1); }
 
     static int levenshtein(const QString &a, const QString &b);
     static float weightedDistance(const QString &a, const QString &b, float limit);
@@ -67,4 +71,6 @@ private:
     QSet<QString> m_wordSet;
     QHash<QString, int> m_rank;
     QStringList m_sorted, m_poolOriginal, m_poolLower;
+    QVector<int> m_swipeRanks;
+    QHash<QString, int> m_swipeRankOf;
 };

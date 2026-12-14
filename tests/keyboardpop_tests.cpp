@@ -275,6 +275,8 @@ private slots:
         // Wilson, Dec 14, 2026, Surface Go 2: "works" came out "wishes".
         QCOMPARE(glide("works"), QString("works"));
         QCOMPARE(glide("the"), QString("the"));
+        // And "swipe" came out "store".
+        QCOMPARE(glide("swipe"), QString("swipe"));
     }
 
     // Simulated human glides (the same model as PressPop's
@@ -283,7 +285,7 @@ private slots:
     // a key. Run on this keyboard's own layout, phone and tablet shaped.
     // Measured Dec 14, 2026 on the 300 most common words at 0.3-key
     // scatter: old matcher 84% (phone) / 79% (tablet), new 95% / 96%.
-    double glideAccuracy(QSizeF size, double sigma, int count) {
+    double glideAccuracy(QSizeF size, double sigma, int count, const QStringList &only = {}) {
         KeyboardView view;
         view.setSize(size);
         SwipeTrace trace;
@@ -298,8 +300,11 @@ private slots:
         std::normal_distribution<double> gauss;
         std::uniform_real_distribution<double> uni;
         int ok = 0, tested = 0;
-        for (const QString &word : dictionary->swipeWordsLower()) {
-            if (tested >= count)
+        QStringList todo;
+        for (int r = 0; r < count && !only.isEmpty(); ++r)
+            todo += only;
+        for (const QString &word : only.isEmpty() ? dictionary->swipeWordsLower() : todo) {
+            if (only.isEmpty() && tested >= count)
                 break;
             QString letters;
             for (QChar c : word)
@@ -368,6 +373,12 @@ private slots:
         qInfo("glide accuracy: phone %.1f%%, tablet %.1f%%", phone, tablet);
         QVERIFY2(phone >= 88, qPrintable(QString::number(phone)));
         QVERIFY2(tablet >= 88, qPrintable(QString::number(tablet)));
+        // Wilson's real misses, glided sloppily 50 times each.
+        for (const QString &word : {QString("swipe"), QString("works")}) {
+            const double hit = glideAccuracy(QSizeF(1200, 300), .3, 50, {word});
+            qInfo("%s: %.0f%%", qPrintable(word), hit);
+            QVERIFY2(hit >= 80, qPrintable(word + " " + QString::number(hit)));
+        }
     }
 
     void resamplesEvenly() {

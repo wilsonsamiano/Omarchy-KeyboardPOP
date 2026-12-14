@@ -153,6 +153,27 @@ void Dictionary::rebuildIndex() {
         m_wordSet.insert(lower);
     }
     m_sorted = QStringList(m_wordSet.begin(), m_wordSet.end());
+
+    // Dec 2026 (Wilson glided "swipe" and got "store"): the English list
+    // is the web frequency list followed by hand-added everyday words
+    // (android, can't, don't, i'm, swipe, they're...) and military ranks.
+    // The hand-added words sit at 17,000+ only because they were appended,
+    // so glide scoring treated "swipe" and "don't" as rarer than almost
+    // anything. For glides they count as mid-frequency words; rank
+    // abbreviations keep their tail rank so "ssg" never steals a glide.
+    constexpr int HandAddedRank = 1500;
+    m_swipeRanks.resize(m_poolLower.size());
+    int handAddedFrom = -1;
+    for (int i = 0; i < m_poolLower.size(); ++i) {
+        m_swipeRanks[i] = i;
+        if (handAddedFrom < 0 && i > 0 && m_poolLower[i] == "android" && m_poolLower[i - 1] == "amaze")
+            handAddedFrom = i;
+        if (handAddedFrom >= 0 && !m_rankCasing.contains(m_poolLower[i]) && !m_brandCasing.contains(m_poolLower[i]))
+            m_swipeRanks[i] = std::min(i, HandAddedRank);
+    }
+    m_swipeRankOf.clear();
+    for (int i = 0; i < m_poolLower.size(); ++i)
+        m_swipeRankOf.insert(m_poolLower[i], m_swipeRanks[i]);
     std::sort(m_sorted.begin(), m_sorted.end());
 }
 

@@ -269,16 +269,17 @@ QStringList matchSwipeShapes(const SwipeTrace &trace, const Dictionary &dictiona
     // is also a common dictionary word keeps its rank.
     for (const QString &w : trace.personalWords) {
         const QString lower = w.toLower();
-        const int rank = dictionary.rankOf(lower);
+        const int rank = dictionary.swipeRankOf(lower);
         consider(w, lower, rank >= 0 ? std::min<double>(rank, PersonalRank) : PersonalRank);
     }
     const QStringList &words = dictionary.swipeWords();
     const QStringList &lower = dictionary.swipeWordsLower();
+    const QVector<int> &ranks = dictionary.swipeRanks();
     for (int i = 0; i < lower.size(); ++i) {
         const QString &w = lower[i];
         if (w.size() < 2 || !starts.contains(w.front()))
             continue;
-        consider(words[i], w, i);
+        consider(words[i], w, ranks.value(i, i));
     }
     QStringList out;
     for (const Ranked &r : best)
