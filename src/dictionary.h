@@ -1,5 +1,7 @@
 #pragma once
 
+#include <optional>
+
 #include <QHash>
 #include <QSet>
 #include <QString>
@@ -28,6 +30,12 @@ public:
     // The closest word for a typo, or empty when it is a word or nothing is close.
     QString bestCorrection(const QString &word, const QStringList &personal = {},
                            const QStringList &boost = {}) const;
+    // The fix Space may apply by itself: at most one slip away, a common
+    // word, and clearly better than the next candidate. Empty when the
+    // keyboard should only suggest (Wilson, Dec 2026: "only confident
+    // fixes, one-tap undo").
+    QString confidentCorrection(const QString &word, const QStringList &personal = {},
+                                const QStringList &boost = {}) const;
     // A valid word the context says is probably another (form/from, their/there).
     QString contextualAlternative(const QString &word, const QStringList &predicted) const;
     // The word a traced letter sequence most likely spells, by letters only.
@@ -51,9 +59,20 @@ public:
     const QStringList &swipeWordsLower() const { return m_poolLower; }
 
     static int levenshtein(const QString &a, const QString &b);
-    static float weightedDistance(const QString &a, const QString &b, float limit);
+    // A missed or extra doubled letter ("realy", "untill") costs
+    // doubledLetterCost instead of a whole edit.
+    static float weightedDistance(const QString &a, const QString &b, float limit,
+                                  float doubledLetterCost = 1.f);
 
 private:
+    struct Ranked {
+        QString word;
+        float score = 0, distance = 0, runnerUpScore = 0;
+        int rank = 0, runnerUpRank = 0;
+    };
+    std::optional<Ranked> rankCorrection(const QString &word, const QStringList &personal,
+                                         const QStringList &boost) const;
+    bool looksLikeInflection(const QString &word, const QString &fix) const;
     void rebuildIndex();
 
     QString m_directory;
