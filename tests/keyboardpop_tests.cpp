@@ -477,6 +477,31 @@ private slots:
         QVERIFY(k->backend.shiftOn());
     }
 
+    void lateFieldTextKeepsSwipedWordLowercase() {
+        for (const QString &late : {QString(), QString("Testing")}) {
+            auto k = keyboard();
+            k->type("Testing ");
+            QCOMPARE(k->field.text, QString("Testing "));
+            // The app reports the field as it was before "Testing " landed.
+            k->field.stale = late;
+            k->backend.contextChanged();
+            QVERIFY(!k->backend.shiftOn());
+            k->backend.swipeWord("this", {});
+            k->field.stale.reset();
+            QCOMPARE(k->field.text, QString("Testing this "));
+        }
+    }
+
+    void lateFieldTextExpiresAfterAMoment() {
+        auto k = keyboard();
+        k->type("Testing ");
+        time += 2000;
+        // Long after, a shorter field is the user's doing: believe it.
+        k->field.text.clear();
+        k->backend.contextChanged();
+        QVERIFY(k->backend.shiftOn());
+    }
+
     void fixesPronounAndContractions() {
         auto k = keyboard();
         k->backend.toggleShift(); // off: type lowercase on purpose

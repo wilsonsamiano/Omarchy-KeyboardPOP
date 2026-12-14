@@ -108,6 +108,12 @@ private:
     QStringList predictedNext(const QStringList &context) const;
     void setShift(bool on, bool lock);
     bool isLateEcho(const QString &text) const;
+    // Sends text to the field and remembers what the field should now hold.
+    void commit(const QString &text);
+    // Deletes and keys leave the field in a state only the app knows.
+    void forgetSent();
+    void deleteChars(int characters);
+    static constexpr qint64 LateReportMs = 500;
     void updateAutoShift();
     void refresh();
     qint64 now() const { return m_clock(); }
@@ -124,6 +130,8 @@ private:
     bool m_shiftOn = false, m_shiftLock = false;
     qint64 m_lastSpace = -100000, m_lastShift = -100000;
     qint64 m_lastLetterAt = -100000; // when the last letter of a word went out
+    std::optional<QString> m_sent; // the field's text right after this keyboard last sent some
+    qint64 m_sentAt = -100000;
 
     std::optional<Correction> m_pending;        // suggested, not applied
     std::optional<Correction> m_lastCorrected;  // applied; Delete undoes it

@@ -113,7 +113,34 @@ QStringList Backend::personalWords() const {
 }
 
 std::optional<QString> Backend::before() const {
-    return m_sink ? m_sink->textBeforeCursor() : std::nullopt;
+    if (!m_sink)
+        return std::nullopt;
+    const auto text = m_sink->textBeforeCursor();
+    // Apps can report the field a beat late, from before the text this
+    // keyboard just sent landed. Read as it is, "Testing " reported as ""
+    // looks like a new sentence and the next word gets a capital. Right
+    // after sending, a report that is only the start of what was sent is
+    // that late answer, so what was sent stands.
+    if (text && m_sent && now() - m_sentAt <= LateReportMs && text->size() < m_sent->size()
+        && (text->isEmpty() || m_sent->startsWith(*text)))
+        return m_sent;
+    return text;
+}
+
+void Backend::commit(const QString &text) {
+    const auto known = before();
+    m_sink->commitText(text);
+    m_sent = known ? std::optional<QString>(*known + text) : std::nullopt;
+    m_sentAt = now();
+}
+
+void Backend::forgetSent() {
+    m_sent.reset();
+}
+
+void Backend::deleteChars(int characters) {
+    forgetSent();
+    m_sink->deleteBefore(characters);
 }
 
 void Backend::reset() {
@@ -169,7 +196,7 @@ bool Backend::isLateEcho(const QString &text) const {
     // Apps can answer a beat late. A report that shows the word in
     // progress with its last letters still missing, right after they were
     // typed, is that late answer, not the cursor moving.
-    if (now() - m_lastLetterAt > 500)
+    if (now() - m_lastLetterAt > LateReportMs)
         return false;
     for (int kept = m_typed.size() - 1; kept >= 0; --kept)
         if (kept == 0 || text.endsWith(m_typed.left(kept), Qt::CaseInsensitive))
@@ -296,8 +323,8 @@ int Backend::trailingSpaces() const {
 }
 
 void Backend::replaceBefore(int characters, const QString &text) {
-    m_sink->deleteBefore(characters);
-    m_sink->commitText(text);
+    deleteChars(characters);
+    commit(text);
 }
 
 void Backend::learnWord(const QString &word) {
@@ -440,7 +467,7 @@ void Backend::typeCharacter(const QString &text) {
         m_pending.reset();
         m_typed += text;
         m_typedHadUpper = m_typedHadUpper || first.isUpper();
-        m_sink->commitText(text);
+        commit(text);
         m_lastLetterAt = now();
         m_autoSpaced = false;
         if (m_shiftOn && !m_shiftLock)
@@ -456,17 +483,17 @@ void Backend::typeCharacter(const QString &text) {
         // "word " + "." reads "word. ": the space a swipe or a pick added
         // moves after the mark.
         if (m_autoSpaced && Punctuation.contains(first) && text.size() == 1) {
-            m_sink->deleteBefore(1);
-            m_sink->commitText(text + ' ');
+            deleteChars(1);
+            commit(text + ' ');
         } else if (ClosingMarks.contains(first) && text.size() == 1 && !password()
                    && trailingSpaces() > 0) {
             // A Space typed by hand before a closing mark goes too, as on
             // PressPop: "word ," reads "word,".
-            m_sink->deleteBefore(trailingSpaces());
-            m_sink->commitText(text);
+            deleteChars(trailingSpaces());
+            commit(text);
             m_autoSpaced = false;
         } else {
-            m_sink->commitText(text);
+            commit(text);
             m_autoSpaced = false;
         }
     }
@@ -488,8 +515,8 @@ void Backend::space() {
             if (trailing > 0)
                 spaces = trailing;
         }
-        m_sink->deleteBefore(spaces);
-        m_sink->commitText(". ");
+        deleteChars(spaces);
+        commit(". ");
         m_lastSpace = -100000;
         m_pending.reset();
         m_autoSpaced = true;
@@ -500,14 +527,14 @@ void Backend::space() {
     m_lastSpace = t;
     m_pending.reset();
     if (password()) {
-        m_sink->commitText(" ");
+        commit(" ");
         m_typed.clear();
         refresh();
         return;
     }
     if (!m_typed.isEmpty())
         recordCommittedWord(finishWord());
-    m_sink->commitText(" ");
+    commit(" ");
     m_typed.clear();
     m_autoSpaced = false;
     updateAutoShift();
@@ -536,6 +563,7 @@ bool Backend::tryUndoLastCorrection() {
 void Backend::backspace() {
     if (!m_sink || sendLatched("BackSpace") || tryUndoLastCorrection())
         return;
+    forgetSent();
     m_sink->sendKey(TextSink::Key::BackSpace);
     if (!m_typed.isEmpty())
         m_typed.chop(m_typed.size() >= 2 && m_typed.back().isLowSurrogate() ? 2 : 1);
@@ -555,8 +583,9 @@ void Backend::deleteWord() {
             --n;
         while (n > 0 && (text->at(n - 1).isLetterOrNumber() || text->at(n - 1) == '\''))
             --n;
-        m_sink->deleteBefore(std::max<qsizetype>(1, text->size() - n));
+        deleteChars(std::max<qsizetype>(1, text->size() - n));
     } else {
+        forgetSent();
         m_sink->sendKey(TextSink::Key::BackSpace, true);
     }
     m_typed.clear();
@@ -574,6 +603,7 @@ void Backend::enter() {
     m_pending.reset();
     if (!m_typed.isEmpty() && !password())
         recordCommittedWord(finishWord());
+    forgetSent();
     m_sink->sendKey(TextSink::Key::Return);
     m_typed.clear();
     m_autoSpaced = false;
@@ -584,6 +614,7 @@ void Backend::enter() {
 void Backend::moveCursor(int columns, int lines) {
     if (!m_sink)
         return;
+    forgetSent();
     for (int i = 0; i < std::abs(columns); ++i)
         m_sink->sendKey(columns < 0 ? TextSink::Key::Left : TextSink::Key::Right);
     for (int i = 0; i < std::abs(lines); ++i)
@@ -614,8 +645,8 @@ void Backend::swipeWord(const QString &word, const QStringList &alternatives) {
 
     // A glide straight after a mark ("Hi," + glide) still gets its space.
     if (const auto text = before(); text && !password() && !text->isEmpty() && Punctuation.contains(text->back()))
-        m_sink->commitText(" ");
-    m_sink->commitText(password() ? committed : committed + ' ');
+        commit(" ");
+    commit(password() ? committed : committed + ' ');
     m_autoSpaced = !password();
 
     // "well" and "we'll" glide the same; offer the other in the strip.
@@ -694,7 +725,7 @@ void Backend::pickSuggestion(int index) {
     if (!m_typed.isEmpty()) {
         if (index == 0 && picked == m_typed) {
             m_personal.noteKept(m_typed);
-            m_sink->commitText(" ");
+            commit(" ");
             recordCommittedWord(m_typed);
         } else {
             const int characters = fieldWordBeforeCursor().value_or(m_typed).size();
@@ -713,9 +744,9 @@ void Backend::pickSuggestion(int index) {
     } else {
         // A predicted next word.
         if (text && !text->isEmpty() && !text->back().isSpace())
-            m_sink->commitText(" ");
+            commit(" ");
         const QString word = applyShift(capitalizeForSentenceStart(picked, 0));
-        m_sink->commitText(word + ' ');
+        commit(word + ' ');
         m_autoSpaced = true;
         recordCommittedWord(word);
     }
@@ -784,6 +815,7 @@ void Backend::refresh() {
 bool Backend::sendLatched(const QString &key) {
     if (!m_modifiers || !m_sink)
         return false;
+    forgetSent();
     m_sink->sendCombo(key, m_modifiers);
     m_modifiers = 0;
     emit modifiersChanged();
@@ -805,6 +837,7 @@ void Backend::controlKey(const QString &key) {
         return;
     if (sendLatched(key))
         return;
+    forgetSent();
     m_sink->sendCombo(key, 0);
     m_typed.clear();
     m_pending.reset();
