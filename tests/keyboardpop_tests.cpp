@@ -458,11 +458,26 @@ private slots:
         QCOMPARE(k->field.text, QString("well, ok."));
     }
 
+    void lateFieldTextKeepsTheWordGoing() {
+        auto k = keyboard();
+        k->backend.toggleShift();
+        k->type("see Hel");
+        // The app reports the field before the last two letters landed.
+        k->field.stale = QString("see H");
+        k->backend.contextChanged();
+        k->field.stale.reset();
+        QCOMPARE(k->backend.suggestions().value(0), QString("Hel")); // still the same word
+        QVERIFY(!k->backend.shiftOn());
+        k->type("lo ");
+        QCOMPARE(k->field.text, QString("see Hello "));
+    }
+
     void movingTheCursorEndsTheWord() {
         auto k = keyboard();
         k->backend.toggleShift();
         k->type("hello wor");
         QCOMPARE(k->backend.suggestions().value(0), QString("wor"));
+        time += 2000;
         k->field.text = "hello "; // the cursor went somewhere else
         k->backend.contextChanged();
         QCOMPARE(k->backend.suggestions().value(0), QString());

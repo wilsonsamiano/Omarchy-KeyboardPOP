@@ -141,7 +141,19 @@ void Backend::contextChanged() {
     // suggestions and Space fixes can't land somewhere else.
     if (!m_typed.isEmpty()) {
         const auto text = before();
-        if (text && !text->endsWith(m_typed, Qt::CaseInsensitive)) {
+        // Apps can report the field a beat late, before the last letters
+        // landed ("H" typed, "" reported). That is not a cursor move: within
+        // half a second of a letter, a report that ends with the start of
+        // the word in progress is ignored, or the word would end and the
+        // next letter would be capitalized again ("HEllo").
+        bool lateReport = false;
+        if (text && now() - m_lastLetterAt < 500) {
+            const QString word = m_typed.toLower(), shown = text->toLower();
+            for (int keep = word.size() - 1; keep >= 0 && !lateReport; --keep)
+                lateReport = keep == 0 ? shown.isEmpty() || !isWordCharacter(shown.back())
+                                       : shown.endsWith(word.left(keep));
+        }
+        if (text && !lateReport && !text->endsWith(m_typed, Qt::CaseInsensitive)) {
             m_typed.clear();
             m_pending.reset();
             m_lastCorrected.reset();
@@ -415,6 +427,7 @@ void Backend::typeCharacter(const QString &text) {
             m_typedHadUpper = false;
         m_pending.reset();
         m_typed += text;
+        m_lastLetterAt = now();
         m_typedHadUpper = m_typedHadUpper || first.isUpper();
         m_sink->commitText(text);
         m_autoSpaced = false;
