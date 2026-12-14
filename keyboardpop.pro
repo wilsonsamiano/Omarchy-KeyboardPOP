@@ -14,6 +14,7 @@ HEADERS += \
     src/personal.h \
     src/placement.h \
     src/swipe.h \
+    src/tapfilter.h \
     src/textsink.h \
     src/theme.h \
     src/touchwatcher.h \
@@ -28,6 +29,7 @@ SOURCES += \
     src/personal.cpp \
     src/placement.cpp \
     src/swipe.cpp \
+    src/tapfilter.cpp \
     src/theme.cpp \
     src/touchwatcher.cpp \
     src/translator.cpp \

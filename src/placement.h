@@ -40,14 +40,15 @@ public:
     Q_INVOKABLE void dragBy(qreal dx, qreal dy);
     Q_INVOKABLE void endDrag();
 
+    // The screen's rotation (Hyprland transform 0-3), from autorotate.
+    static int screenTransform();
+
 signals:
     void floatingChanged();
 
 private:
     void apply();
     void followFinger();
-    // The screen's rotation (Hyprland transform 0-3), from autorotate.
-    static int screenTransform();
     void clamp();
     QSize screenSize() const;
 

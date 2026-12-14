@@ -131,9 +131,21 @@ def unpack(raw):
 
 
 class Light:
+    """The IR light, kept on while in use.
+
+    The power chip switches it off by itself after about 14 seconds (a
+    hardware safety timeout), so keep() turns it on again every few seconds.
+    """
+
     def __enter__(self):
         self.set(LED_LEVEL)
+        self.since = time.monotonic()
         return self
+
+    def keep(self):
+        if time.monotonic() - self.since > 8:
+            self.set(LED_LEVEL)
+            self.since = time.monotonic()
 
     def __exit__(self, *exc):
         self.set(0)
@@ -154,17 +166,29 @@ class Faces:
         self.detector = cv2.FaceDetectorYN.create(f"{MODELS}/yunet.onnx", "", (WIDTH, HEIGHT), 0.7, 0.3, 1)
         self.recognizer = cv2.FaceRecognizerSF.create(f"{MODELS}/sface.onnx", "")
 
+    # The camera is mounted for landscape, so in portrait the face arrives
+    # turned on its side. The detector only finds upright faces, so the
+    # frame is turned until one shows up, starting with whatever worked last.
+    TURNS = [None, cv2.ROTATE_90_CLOCKWISE, cv2.ROTATE_90_COUNTERCLOCKWISE, cv2.ROTATE_180]
+
     def feature(self, image):
         """The face's feature vector, or None when there's no clear face."""
-        colour = cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
-        _, faces = self.detector.detect(colour)
-        if faces is None or len(faces) == 0:
-            return None
-        face = max(faces, key=lambda f: f[2] * f[3])
-        if face[2] < 80:  # too far away to trust
-            return None
-        crop = self.recognizer.alignCrop(colour, face)
-        return self.recognizer.feature(crop)
+        order = sorted(range(len(self.TURNS)), key=lambda i: i != getattr(self, "turn", 0))
+        for i in order:
+            turned = image if self.TURNS[i] is None else cv2.rotate(image, self.TURNS[i])
+            colour = cv2.cvtColor(turned, cv2.COLOR_GRAY2BGR)
+            height, width = turned.shape
+            self.detector.setInputSize((width, height))
+            _, faces = self.detector.detect(colour)
+            if faces is None or len(faces) == 0:
+                continue
+            face = max(faces, key=lambda f: f[2] * f[3])
+            if face[2] < 80:  # too far away to trust
+                return None
+            self.turn = i
+            crop = self.recognizer.alignCrop(colour, face)
+            return self.recognizer.feature(crop)
+        return None
 
     def similarity(self, a, b):
         return float(self.recognizer.match(a, b, cv2.FaceRecognizerSF_FR_COSINE))
@@ -193,9 +217,10 @@ def enroll(user):
     samples = []
     print("Look at the camera…", flush=True)
     try:
-        with Light():
-            deadline = time.monotonic() + 20
+        with Light() as light:
+            deadline = time.monotonic() + 40
             while len(samples) < ENROLL_SAMPLES and time.monotonic() < deadline:
+                light.keep()
                 for image in camera.frames(3):
                     camera.adjust(image)
                     feature = faces.feature(image)
@@ -221,9 +246,10 @@ def verify(user):
     faces, camera = Faces(), IRCamera()
     streak = 0
     try:
-        with Light():
+        with Light() as light:
             deadline = time.monotonic() + TIMEOUT
             while time.monotonic() < deadline:
+                light.keep()
                 for image in camera.frames(2):
                     camera.adjust(image)
                     feature = faces.feature(image)

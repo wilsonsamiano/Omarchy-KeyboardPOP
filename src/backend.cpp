@@ -119,6 +119,11 @@ void Backend::reset() {
         setShift(false, false);
     updateAutoShift();
     refresh();
+    emit fieldOpened();
+}
+
+bool Backend::wantsNumbers() const {
+    return m_sink && m_sink->wantsNumbers();
 }
 
 void Backend::contextChanged() {

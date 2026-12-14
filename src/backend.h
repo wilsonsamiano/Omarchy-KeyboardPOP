@@ -45,6 +45,7 @@ public:
     QString status() const { return m_status; }
     bool statusIsError() const { return m_statusIsError; }
     bool password() const;
+    bool wantsNumbers() const;
     QString typedWord() const { return m_typed; }
 
     // What the swipe matcher needs to know about the context.
@@ -77,6 +78,8 @@ signals:
     void suggestionsChanged();
     void shiftChanged();
     void modifiersChanged();
+    // The keyboard was opened on a field (see reset()).
+    void fieldOpened();
     void languageChanged();
     void statusChanged();
 

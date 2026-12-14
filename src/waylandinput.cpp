@@ -216,6 +216,13 @@ bool WaylandInput::isPassword() const {
            || (m_state.hint & (HintHiddenText | HintSensitiveData));
 }
 
+bool WaylandInput::wantsNumbers() const {
+    if (!committingThroughInputMethod())
+        return false;
+    return isPassword() || m_state.purpose == PurposeDigits || m_state.purpose == PurposeNumber
+           || m_state.purpose == PurposePhone;
+}
+
 bool WaylandInput::wantsAutoCapitalization() const {
     if (!committingThroughInputMethod())
         return true;

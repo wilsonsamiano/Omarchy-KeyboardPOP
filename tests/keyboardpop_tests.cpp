@@ -9,6 +9,7 @@
 #include "keyboardview.h"
 #include "personal.h"
 #include "swipe.h"
+#include "tapfilter.h"
 #include "textsink.h"
 #include "theme.h"
 #include "translator.h"
@@ -204,6 +205,20 @@ private slots:
         const int presses = kb->field.combos.size() - 1;
         QVERIFY2(presses >= 3, qPrintable(QString::number(presses)));
         QVERIFY(kb->field.combos.count("0+Left") == kb->field.combos.size());
+    }
+
+    // Password and PIN fields open on the number pad; others on letters.
+    void passwordFieldsOpenOnTheNumberPad() {
+        auto kb = keyboard();
+        KeyboardView view;
+        view.setSize(QSizeF(1200, 300));
+        view.setBackend(&kb->backend);
+        kb->field.secret = true;
+        kb->backend.reset();
+        QCOMPARE(view.mode(), KeyboardView::Mode::Numpad);
+        kb->field.secret = false;
+        kb->backend.reset();
+        QCOMPARE(view.mode(), KeyboardView::Mode::Letters);
     }
 
     // ---- Multitouch ----
@@ -531,6 +546,43 @@ private slots:
                 QVERIFY2(all.contains('"' + key + '"') || all.contains(key.left(40)),
                          qPrintable(name + ": " + key));
         }
+    }
+
+
+    // ---- Tap filter ----
+
+    void tapRotation() {
+        const QPointF p(0.25, 0.1);
+        QCOMPARE(TapFilter::panelToScreen(p, 0), p);
+        QCOMPARE(TapFilter::panelToScreen(p, 1), QPointF(0.9, 0.25));
+        QCOMPARE(TapFilter::panelToScreen(p, 2), QPointF(0.75, 0.9));
+        QCOMPARE(TapFilter::panelToScreen(p, 3), QPointF(0.1, 0.75));
+    }
+    void tapOnlyOnFocusedWindow() {
+        const QRectF window(0, 0, 1536, 998);
+        // The bar, dock, and notifications cover the screen but let taps through.
+        const QVector<TapFilter::Layer> idle = {{"omarchy-bar", {0, 0, 1536, 1024}},
+                                                {"omarchy-dock", {0, 791, 1536, 207}},
+                                                {"omarchy-notifications", {1142, 0, 394, 1024}},
+                                                {"omarchy-charms-edge", {1528, 40, 8, 984}}};
+        QVERIFY(TapFilter::tapReachesWindow({700, 500}, window, idle));
+        QVERIFY(TapFilter::tapReachesWindow({700, 900}, window, idle));
+        // The bar strip below the window, and the charms edge.
+        QVERIFY(!TapFilter::tapReachesWindow({700, 1010}, window, idle));
+        QVERIFY(!TapFilter::tapReachesWindow({1532, 500}, window, idle));
+        // An open charms panel over the window.
+        QVector<TapFilter::Layer> open = idle;
+        open.append({"omarchy-charms", {1336, 0, 200, 1024}});
+        QVERIFY(!TapFilter::tapReachesWindow({1400, 500}, window, open));
+        QVERIFY(TapFilter::tapReachesWindow({700, 500}, window, open));
+    }
+    void panelUnderTouch() {
+        const QVector<TapFilter::Layer> open = {{"omarchy-bar", {0, 0, 1536, 1024}},
+                                                {"omarchy-charms-edge", {1528, 40, 8, 984}},
+                                                {"omarchy-charms", {1336, 0, 200, 1024}}};
+        QCOMPARE(TapFilter::panelAt({1400, 500}, open), QString("omarchy-charms"));
+        // The pass-through bar doesn't count as a panel.
+        QCOMPARE(TapFilter::panelAt({700, 500}, open), QString());
     }
 
 private:

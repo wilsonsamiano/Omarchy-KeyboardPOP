@@ -23,6 +23,7 @@
 #include "keyboardview.h"
 #include "personal.h"
 #include "placement.h"
+#include "tapfilter.h"
 #include "theme.h"
 #include "touchwatcher.h"
 #include "translator.h"
@@ -284,12 +285,30 @@ int main(int argc, char *argv[]) {
         if (!visible)
             hiddenAt.start();
     });
+    // Which panel (the charms, a menu) the last finger landed on, read when
+    // it lands, since the tap may close the panel.
+    TapFilter::Landing landing;
+    QObject::connect(&touch, &TouchWatcher::landed, [&](QPointF where) {
+        landing = TapFilter::landingAt(where, Placement::screenTransform());
+        if (debug && !landing.panel.isEmpty())
+            qInfo("keyboardpop: touch landed on %s", qPrintable(landing.panel));
+    });
     QObject::connect(&input, &WaylandInput::fieldActivated, [&] {
         activatedAt.start();
         touch.rescanIfNeeded();
         if (debug)
             qInfo("keyboardpop: field focused, touchscreen %s, touched recently: %d",
                   touch.available() ? "watched" : "not readable", touch.touchedWithin(TapWindowMs));
+        if (touch.available() && touch.touchedWithin(TapWindowMs) && !landing.panel.isEmpty()) {
+            // The finger was on a panel (the charms, their edge, a menu), not
+            // on an app's field: a panel closing or opening moves focus, and a
+            // terminal or browser then reports a focused field nobody tapped.
+            // Panels with fields of their own ask for the keyboard
+            // themselves (`keyboardpop show`).
+            if (debug)
+                qInfo("keyboardpop: staying hidden (touch was on %s)", qPrintable(landing.panel));
+            return;
+        }
         if (!touch.available() || touch.touchedWithin(TapWindowMs))
             popUp("field focused by touch");
     });
@@ -298,18 +317,24 @@ int main(int argc, char *argv[]) {
         hide();
     });
     // The touch can also be read after the field reports focus.
-    QObject::connect(&touch, &TouchWatcher::touched, [&] {
-        if (input.fieldActive() && activatedAt.isValid() && activatedAt.elapsed() <= TapWindowMs)
+    QObject::connect(&touch, &TouchWatcher::landed, [&] {
+        if (input.fieldActive() && activatedAt.isValid() && activatedAt.elapsed() <= TapWindowMs
+            && landing.panel.isEmpty())
             popUp("touch right after focus");
     });
     // Tapping while a field already has focus (one clicked earlier, or a
     // terminal that is always a text field) brings the keyboard back, the
     // way tapping a focused field does on a tablet. Taps on the keyboard
     // itself, like the one that just hid it, don't count.
-    QObject::connect(&touch, &TouchWatcher::tapped, [&] {
+    // Only taps on the focused window count: a field stays focused while the
+    // bar, the charms, or a panel over the window is tapped.
+    QObject::connect(&touch, &TouchWatcher::tapped, [&](QPointF where) {
+        if (!input.fieldActive() || window->isVisible() || (hiddenAt.isValid() && hiddenAt.elapsed() < 600))
+            return;
+        const bool onWindow = TapFilter::tapReachesFocusedWindow(where, Placement::screenTransform());
         if (debug)
-            qInfo("keyboardpop: tap, field focused: %d", input.fieldActive());
-        if (input.fieldActive() && !(hiddenAt.isValid() && hiddenAt.elapsed() < 600))
+            qInfo("keyboardpop: tap on focused window: %d", onWindow);
+        if (onWindow)
             popUp("tap on focused field");
     });
     // A touchpad touched or a keyboard attached means the hardware keyboard

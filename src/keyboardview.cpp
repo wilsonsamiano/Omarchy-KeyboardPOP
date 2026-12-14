@@ -83,6 +83,11 @@ void KeyboardView::setBackend(Backend *backend) {
             update();
         });
         connect(m_backend, &Backend::modifiersChanged, this, [this] { update(); });
+        // Each field opens on the page that suits it: the number pad for
+        // passwords, PINs, and numbers, letters otherwise.
+        connect(m_backend, &Backend::fieldOpened, this, [this] {
+            setMode(m_backend->wantsNumbers() ? Mode::Numpad : Mode::Letters);
+        });
     }
     rebuild();
     emit backendChanged();

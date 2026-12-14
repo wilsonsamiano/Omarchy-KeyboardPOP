@@ -192,8 +192,8 @@ void TouchWatcher::readDevice(int fd) {
             } else if (e.type == EV_KEY && e.code == BTN_TOUCH && e.value == 0) {
                 const bool tap = d.down && !d.moved && d.since.elapsed() <= TapMaxMs;
                 d.down = false;
-                if (tap)
-                    emit tapped();
+                if (tap && d.rangeX > 0 && d.rangeY > 0)
+                    emit tapped(QPointF(double(d.startX) / d.rangeX, double(d.startY) / d.rangeY));
             } else if (e.type == EV_SYN && e.code == SYN_REPORT && d.down) {
                 if (!d.moved)
                     tapOrSlide(d);
@@ -212,6 +212,8 @@ void TouchWatcher::tapOrSlide(Device &d) {
         d.startX = d.x;
         d.startY = d.y;
         d.needStart = false;
+        if (d.rangeX > 0 && d.rangeY > 0)
+            emit landed(QPointF(double(d.x) / d.rangeX, double(d.y) / d.rangeY));
     }
     if (std::abs(d.x - d.startX) > d.rangeX * TapSlop || std::abs(d.y - d.startY) > d.rangeY * TapSlop)
         d.moved = true;
