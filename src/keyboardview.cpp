@@ -7,6 +7,12 @@
 #include "swipe.h"
 
 #include <QCoreApplication>
+#include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLinearGradient>
 #include <QPainter>
 #include <QPainterPath>
@@ -636,6 +642,35 @@ void KeyboardView::onDeleteRepeat() {
     m_deleteRepeat.setInterval(60);
 }
 
+// Opt-in glide log, for turning real misses into tests: only when
+// ~/.local/state/keyboardpop/swipes.jsonl already exists (touch it to
+// start, delete it to stop). One JSON line per glide: the touch points
+// with times, the letter key centers, and the words the decoder picked.
+// Nothing else is recorded, and nothing leaves the machine.
+static void logSwipe(const SwipeTrace &trace, const QStringList &picked) {
+    const QString state = qEnvironmentVariable("XDG_STATE_HOME");
+    const QString path = (state.isEmpty() ? QDir::homePath() + "/.local/state" : state) + "/keyboardpop/swipes.jsonl";
+    if (!QFile::exists(path))
+        return;
+    QFile file(path);
+    if (!file.open(QIODevice::Append | QIODevice::Text))
+        return;
+    QJsonArray points;
+    for (int i = 0; i < trace.points.size(); ++i)
+        points.append(QJsonArray{qRound(trace.points[i].x() * 10) / 10.0, qRound(trace.points[i].y() * 10) / 10.0,
+                                 double(trace.times.value(i))});
+    QJsonObject centers;
+    for (auto it = trace.centers.begin(); it != trace.centers.end(); ++it)
+        centers.insert(QString(it.key()), QJsonArray{it.value().x(), it.value().y()});
+    QJsonObject line{{"time", QDateTime::currentDateTime().toString(Qt::ISODate)},
+                     {"points", points},
+                     {"centers", centers},
+                     {"keyWidth", trace.keyWidth},
+                     {"previous", trace.previousWord},
+                     {"picked", QJsonArray::fromStringList(picked)}};
+    file.write(QJsonDocument(line).toJson(QJsonDocument::Compact) + '\n');
+}
+
 QStringList KeyboardView::matchSwipe() const {
     if (!m_backend)
         return {};
@@ -660,6 +695,7 @@ QStringList KeyboardView::matchSwipe() const {
     trace.personalWords = m_backend->personalWords();
     // Best first; the runners-up go to the strip.
     const QStringList shapes = matchSwipeShapes(trace, m_backend->dictionary(), 3);
+    logSwipe(trace, shapes);
     if (!shapes.isEmpty())
         return shapes;
     // The letters crossed, when the shape alone isn't convincing.

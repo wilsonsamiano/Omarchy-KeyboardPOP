@@ -10,6 +10,9 @@
 #include "personal.h"
 #include "swipe.h"
 
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QRegularExpression>
 #include <random>
 #include "textsink.h"
@@ -207,6 +210,56 @@ private slots:
         const int presses = kb->field.combos.size() - 1;
         QVERIFY2(presses >= 3, qPrintable(QString::number(presses)));
         QVERIFY(kb->field.combos.count("0+Left") == kb->field.combos.size());
+    }
+
+    // A real glide on the view is decoded, and logged only when the log
+    // file exists.
+    void glideOnTheViewTypesAndLogs() {
+        auto kb = keyboard();
+        QQuickWindow window;
+        window.resize(1200, 300);
+        auto *view = new KeyboardView;
+        view->setParentItem(window.contentItem());
+        view->setSize(QSizeF(1200, 300));
+        view->setBackend(&kb->backend);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        QHash<QChar, QPointF> at;
+        for (const auto &placed : view->keys())
+            if (placed.key.output.size() == 1 && placed.key.output[0].isLetter())
+                at.insert(placed.key.output[0].toLower(), placed.rect.center());
+        QPointingDevice *device = QTest::createTouchDevice();
+        auto glide = [&](const QString &word) {
+            QTest::touchEvent(&window, device).press(0, at.value(word[0]).toPoint());
+            for (int i = 1; i < word.size(); ++i)
+                for (int s = 1; s <= 8; ++s) {
+                    const QPointF a = at.value(word[i - 1]), b = at.value(word[i]);
+                    QTest::qWait(4);
+                    QTest::touchEvent(&window, device).move(0, (a + (b - a) * (s / 8.0)).toPoint());
+                }
+            QTest::touchEvent(&window, device).release(0, at.value(word.back()).toPoint());
+        };
+        const QByteArray oldState = qgetenv("XDG_STATE_HOME");
+        qputenv("XDG_STATE_HOME", home.path().toUtf8());
+        const QString log = home.filePath("keyboardpop/swipes.jsonl");
+        glide("swipe"); // no log file yet: nothing written
+        QVERIFY(!QFile::exists(log));
+        QVERIFY(QDir().mkpath(home.filePath("keyboardpop")));
+        QFile(log).open(QIODevice::WriteOnly);
+        glide("works");
+        if (oldState.isEmpty())
+            qunsetenv("XDG_STATE_HOME");
+        else
+            qputenv("XDG_STATE_HOME", oldState);
+        QCOMPARE(kb->field.text.toLower(), QString("swipe works "));
+        QFile file(log);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QList<QByteArray> lines = file.readAll().trimmed().split('\n');
+        QCOMPARE(lines.size(), 1);
+        const QJsonObject line = QJsonDocument::fromJson(lines[0]).object();
+        QCOMPARE(line.value("picked").toArray().first().toString(), QString("works"));
+        QVERIFY(line.value("points").toArray().size() > 10);
+        QCOMPARE(line.value("centers").toObject().size(), 26);
     }
 
     // ---- Multitouch ----
