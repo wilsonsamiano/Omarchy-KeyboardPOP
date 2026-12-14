@@ -262,6 +262,48 @@ private slots:
         QCOMPARE(line.value("centers").toObject().size(), 26);
     }
 
+    // Wilson, Dec 14, 2026: glides starting on "t" typed "5". A glide that
+    // starts straight down (like the pull-down flick) is still a glide,
+    // and a short pull still types the corner symbol.
+    void glideStartingDownIsNotAFlick() {
+        auto kb = keyboard();
+        QQuickWindow window;
+        window.resize(1200, 300);
+        auto *view = new KeyboardView;
+        view->setParentItem(window.contentItem());
+        view->setSize(QSizeF(1200, 300));
+        view->setBackend(&kb->backend);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        QHash<QChar, QPointF> at;
+        for (const auto &placed : view->keys())
+            if (placed.key.output.size() == 1 && placed.key.output[0].isLetter())
+                at.insert(placed.key.output[0].toLower(), placed.rect.center());
+        QPointingDevice *device = QTest::createTouchDevice();
+        auto moveTo = [&](QPointF from, QPointF to, int steps) {
+            for (int s = 1; s <= steps; ++s) {
+                QTest::qWait(4);
+                QTest::touchEvent(&window, device).move(0, (from + (to - from) * (double(s) / steps)).toPoint());
+            }
+        };
+        // Straight down out of "t" first, the way a fast t -> h glide starts.
+        const QPointF t = at.value('t'), below(t.x(), at.value('g').y());
+        QTest::touchEvent(&window, device).press(0, t.toPoint());
+        moveTo(t, below, 4);
+        moveTo(below, at.value('h'), 4);
+        moveTo(at.value('h'), at.value('i'), 8);
+        moveTo(at.value('i'), at.value('s'), 8);
+        QTest::touchEvent(&window, device).release(0, at.value('s').toPoint());
+        QCOMPARE(kb->field.text.toLower(), QString("this "));
+
+        // A short quick pull on "t" is still the "5" flick.
+        kb->field.text.clear();
+        QTest::touchEvent(&window, device).press(0, t.toPoint());
+        moveTo(t, t + QPointF(0, 36), 3);
+        QTest::touchEvent(&window, device).release(0, (t + QPointF(0, 36)).toPoint());
+        QCOMPARE(kb->field.text, QString("5"));
+    }
+
     // ---- Multitouch ----
 
     // A second finger taps its own key while the first holds Delete.

@@ -428,11 +428,43 @@ void KeyboardView::move(QPointF point) {
         return;
     const QPointF previous = m_lastPoint;
     m_lastPoint = point;
-    if (!m_flick.isEmpty())
+    // Dec 2026 (Wilson: glides that start on "t" typed "5" instead): a
+    // glide from t down toward h starts exactly like the pull-down flick,
+    // and once the flick fired the rest of the glide was ignored. Now the
+    // finger is still traced while a flick is pending, and if it carries
+    // on past the middle of the row below or sideways by half a key, the
+    // flick is dropped and the gesture is a glide. (PressPop's code-50 fix
+    // for "I'm" typing "8".)
+    if (!m_flick.isEmpty()) {
+        m_points << point;
+        m_times << m_clock.elapsed();
+        const QRectF rect = m_keys.value(m_downIndex).rect;
+        if (point.y() > rect.bottom() + rect.height() * .5 || std::abs(point.x() - m_downPoint.x()) > rect.width() * .5) {
+            m_flick.clear();
+            m_flickPull = 0;
+            m_flickCancelled = true;
+            // Re-trace the letters crossed while the flick was pending.
+            m_visited.clear();
+            for (int i = 0; i < m_points.size(); ++i) {
+                const QPointF a = i ? m_points[i - 1] : m_points[0], b = m_points[i];
+                const int steps = std::max(1, int(distance(a, b) / 8));
+                for (int k = 1; k <= steps; ++k) {
+                    const QPointF sample = a + (b - a) * (double(k) / steps);
+                    const int hit = keyAt(sample);
+                    if (isLetterKey(hit) && m_keys[hit].rect.contains(sample)) {
+                        const QString letter = m_keys[hit].key.output.toLower();
+                        if (m_visited.isEmpty() || m_visited.last() != letter)
+                            m_visited << letter;
+                    }
+                }
+            }
+        }
+        update();
         return;
+    }
 
     // A quick pull straight down types the key's corner symbol.
-    if (!m_variantMode && !m_cursorMode && isLetterKey(m_downIndex) && m_visited.size() <= 1) {
+    if (!m_variantMode && !m_cursorMode && !m_flickCancelled && isLetterKey(m_downIndex) && m_visited.size() <= 1) {
         const double dx = point.x() - m_downPoint.x(), dy = point.y() - m_downPoint.y();
         const QString secondary = secondaryFor(m_keys[m_downIndex].key.output[0]);
         const bool pulling = !secondary.isEmpty() && dy > 0 && dy > std::abs(dx) * 1.5;
@@ -590,6 +622,7 @@ void KeyboardView::resetGesture() {
     m_visited.clear();
     m_flick.clear();
     m_flickPull = 0;
+    m_flickCancelled = false;
     m_variantMode = false;
     m_variants.clear();
     m_variantSelected = -1;

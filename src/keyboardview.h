@@ -153,6 +153,7 @@ private:
     QStringList m_visited;
     QString m_flick;
     double m_flickPull = 0;
+    bool m_flickCancelled = false; // this gesture turned out to be a glide
     bool m_variantMode = false;
     QStringList m_variants;
     int m_variantSelected = -1;
