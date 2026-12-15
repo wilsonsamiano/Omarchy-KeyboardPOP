@@ -89,8 +89,13 @@ private:
     struct Correction { QString original, replacement; };
 
     std::optional<QString> before() const;
+    void commit(const QString &text);
+    void erase(int characters);
+    void noteSent(const QString &text);
     QString finishWord();
     void replaceBefore(int characters, const QString &text);
+    int trailingSpaces() const;
+    QString confidentFix(const QString &word) const;
     void recordCommittedWord(const QString &word);
     void learnWord(const QString &word);
     bool offerRealWordFix(const QString &word);
@@ -116,7 +121,10 @@ private:
     bool m_typedHadUpper = false;
     bool m_autoSpaced = false; // a space this keyboard added after a word
     bool m_shiftOn = false, m_shiftLock = false;
-    qint64 m_lastSpace = -100000, m_lastShift = -100000;
+    qint64 m_lastSpace = -100000, m_lastShift = -100000, m_lastLetterAt = -100000;
+    // Text sent in the last half second, for late field reports.
+    QString m_sent;
+    qint64 m_lastSendAt = -100000;
 
     std::optional<Correction> m_pending;        // suggested, not applied
     std::optional<Correction> m_lastCorrected;  // applied; Delete undoes it

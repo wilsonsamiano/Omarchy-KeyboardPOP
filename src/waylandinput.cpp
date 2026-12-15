@@ -228,6 +228,18 @@ bool WaylandInput::wantsAutoCapitalization() const {
     }
 }
 
+bool WaylandInput::wantsAutocorrection() const {
+    if (!committingThroughInputMethod())
+        return true;
+    switch (m_state.purpose) {
+    case PurposeDigits: case PurposeNumber: case PurposePhone: case PurposeUrl:
+    case PurposeEmail: case PurposePassword: case PurposePin: case PurposeTerminal:
+        return false;
+    default:
+        return !isPassword();
+    }
+}
+
 void WaylandInput::resetContext() {
     m_shadow.clear();
     m_shadowKnown = true;

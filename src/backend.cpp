@@ -56,6 +56,20 @@ bool isWordCharacter(QChar c) {
 }
 
 const QString Punctuation = QStringLiteral(".,!?;:");
+// Marks that close what comes before them: never a space in front.
+const QString ClosingMarks = QStringLiteral(".,!?;:)]}");
+
+// Double-tap Space ends a sentence only right after a word or a number:
+// after "hi, " it would give "hi,. ", and in an empty field a lone ". ".
+bool endsWithWordThenSpaces(const std::optional<QString> &text) {
+    if (!text)
+        return true; // can't see the field: keep the old behaviour
+    const QString trimmed = trimEnd(*text, " ");
+    if (trimmed.size() == text->size() || trimmed.isEmpty())
+        return false;
+    const QChar last = trimmed.back();
+    return last.isLetterOrNumber() || last == '\'' || last == '"' || last == ')';
+}
 
 } // namespace
 
@@ -98,8 +112,40 @@ QStringList Backend::personalWords() const {
     return m_personal.allWords();
 }
 
+// Apps can report the field a beat late, before the keyboard's last text
+// landed ("Testing " sent, "" or "Testing" reported). For half a second
+// after sending, a report that ends partway through what was just sent is
+// completed with the rest of it, so auto-shift and sentence-start capitals
+// read the field as it really is. After that the field is believed again.
 std::optional<QString> Backend::before() const {
-    return m_sink ? m_sink->textBeforeCursor() : std::nullopt;
+    if (!m_sink)
+        return std::nullopt;
+    const auto text = m_sink->textBeforeCursor();
+    if (!text || m_sent.isEmpty() || now() - m_lastSendAt >= 500 || text->endsWith(m_sent))
+        return text;
+    for (int keep = m_sent.size() - 1; keep >= 0; --keep)
+        if (text->endsWith(m_sent.left(keep)))
+            return *text + m_sent.mid(keep);
+    return text;
+}
+
+void Backend::noteSent(const QString &text) {
+    if (now() - m_lastSendAt >= 500)
+        m_sent.clear();
+    m_sent += text;
+    m_lastSendAt = now();
+}
+
+void Backend::commit(const QString &text) {
+    m_sink->commitText(text);
+    noteSent(text);
+}
+
+void Backend::erase(int characters) {
+    m_sink->deleteBefore(characters);
+    // What was sent is no longer a simple tail of the field.
+    m_sent.clear();
+    m_lastSendAt = now();
 }
 
 void Backend::reset() {
@@ -122,6 +168,31 @@ void Backend::reset() {
 }
 
 void Backend::contextChanged() {
+    // The cursor moved, or the app changed the text: a word in progress
+    // that is no longer right before the cursor is over, so its
+    // suggestions and Space fixes can't land somewhere else.
+    if (!m_typed.isEmpty()) {
+        const auto text = before();
+        // Apps can report the field a beat late, before the last letters
+        // landed ("H" typed, "" reported). That is not a cursor move: within
+        // half a second of a letter, a report that ends with the start of
+        // the word in progress is ignored, or the word would end and the
+        // next letter would be capitalized again ("HEllo").
+        bool lateReport = false;
+        if (text && now() - m_lastLetterAt < 500) {
+            const QString word = m_typed.toLower(), shown = text->toLower();
+            for (int keep = word.size() - 1; keep >= 0 && !lateReport; --keep)
+                lateReport = keep == 0 ? shown.isEmpty() || !isWordCharacter(shown.back())
+                                       : shown.endsWith(word.left(keep));
+        }
+        if (text && !lateReport && !text->endsWith(m_typed, Qt::CaseInsensitive)) {
+            m_typed.clear();
+            m_pending.reset();
+            m_lastCorrected.reset();
+            m_swipeAlternative.reset();
+            m_autoSpaced = false;
+        }
+    }
     updateAutoShift();
     refresh();
 }
@@ -148,6 +219,11 @@ void Backend::toggleShift() {
 
 void Backend::updateAutoShift() {
     if (m_shiftLock || !m_sink || m_sink->isPassword() || !m_sink->wantsAutoCapitalization())
+        return;
+    // A word in progress is never a sentence start. Apps can report the
+    // field's text a beat late, from before the first letter landed, which
+    // read as an empty field and capitalized the second letter too ("HEllo").
+    if (!m_typed.isEmpty())
         return;
     const auto text = before();
     if (text && isCapitalizeStart(*text))
@@ -229,9 +305,19 @@ QString Backend::applyShift(const QString &word) {
     return word;
 }
 
+int Backend::trailingSpaces() const {
+    const auto text = before();
+    if (!text)
+        return 0;
+    int n = 0;
+    while (n < text->size() && text->at(text->size() - 1 - n) == ' ')
+        ++n;
+    return n;
+}
+
 void Backend::replaceBefore(int characters, const QString &text) {
-    m_sink->deleteBefore(characters);
-    m_sink->commitText(text);
+    erase(characters);
+    commit(text);
 }
 
 void Backend::learnWord(const QString &word) {
@@ -268,6 +354,25 @@ bool Backend::offerRealWordFix(const QString &word) {
     const QString special = m_dictionary.specialCasing(alternative);
     m_pending = Correction{word, special.isEmpty() ? capitalizeForSentenceStart(alternative, word.size()) : special};
     return true;
+}
+
+// The fix Space applies by itself, cased for where it lands, or empty.
+// Never in password, e-mail, URL, or terminal fields, and never for a
+// capitalized word mid-sentence, which is most likely a name.
+QString Backend::confidentFix(const QString &word) const {
+    if (word.isEmpty() || password() || !m_sink->wantsAutocorrection())
+        return {};
+    const QString fix = m_dictionary.confidentCorrection(word, m_personal.allWords());
+    if (fix.isEmpty())
+        return {};
+    if (word[0].isUpper()) {
+        const auto text = before();
+        if (!text || !isCapitalizeStart(text->left(text->size() - std::min<qsizetype>(word.size(), text->size()))))
+            return {};
+    }
+    const QString special = m_dictionary.specialCasing(fix.toLower());
+    const QString cased = !special.isEmpty() ? special : word[0].isUpper() ? capitalizeFirst(fix) : fix;
+    return cased == word ? QString() : cased;
 }
 
 // The word just typed is complete (Space, Enter, punctuation): fix what is
@@ -310,8 +415,17 @@ QString Backend::finishWord() {
     const bool innerCapital = std::any_of(check.begin() + std::min<qsizetype>(1, check.size()), check.end(),
                                           [](QChar c) { return c.isUpper(); });
     if (!m_dictionary.isWord(check) && !m_personal.isPersonal(check) && isAscii(check) && !innerCapital) {
-        // Suggested in the strip, never replaced: a tap applies it, and
-        // turning it down counts towards learning the word.
+        // A clear typo is fixed right away (Wilson, Dec 2026: "only
+        // confident fixes, one-tap undo"); the typed word stays in the
+        // left slot, and Delete or a tap on it puts it back and learns it.
+        const QString fixed = confidentFix(check);
+        if (!fixed.isEmpty()) {
+            replaceBefore(check.size(), fixed);
+            m_lastCorrected = Correction{check, fixed};
+            return fixed;
+        }
+        // Anything less sure is suggested in the strip, never replaced: a
+        // tap applies it, and turning it down counts towards learning it.
         const QString correction = m_dictionary.bestCorrection(check, m_personal.allWords());
         if (!correction.isEmpty()) {
             const QString correctionCasing = m_dictionary.specialCasing(correction);
@@ -345,8 +459,9 @@ void Backend::typeCharacter(const QString &text) {
             m_typedHadUpper = false;
         m_pending.reset();
         m_typed += text;
+        m_lastLetterAt = now();
         m_typedHadUpper = m_typedHadUpper || first.isUpper();
-        m_sink->commitText(text);
+        commit(text);
         m_autoSpaced = false;
         if (m_shiftOn && !m_shiftLock)
             setShift(false, false);
@@ -361,10 +476,17 @@ void Backend::typeCharacter(const QString &text) {
         // "word " + "." reads "word. ": the space a swipe or a pick added
         // moves after the mark.
         if (m_autoSpaced && Punctuation.contains(first) && text.size() == 1) {
-            m_sink->deleteBefore(1);
-            m_sink->commitText(text + ' ');
+            erase(1);
+            commit(text + ' ');
+        } else if (ClosingMarks.contains(first) && text.size() == 1 && !password()
+                   && trailingSpaces() > 0) {
+            // A Space typed by hand before a closing mark goes too, as on
+            // PressPop: "word ," reads "word,".
+            erase(trailingSpaces());
+            commit(text);
+            m_autoSpaced = false;
         } else {
-            m_sink->commitText(text);
+            commit(text);
             m_autoSpaced = false;
         }
     }
@@ -377,7 +499,7 @@ void Backend::space() {
         return;
     const qint64 t = now();
     // Double-tap Space ends the sentence.
-    if (m_typed.isEmpty() && t - m_lastSpace < 400 && !password()) {
+    if (m_typed.isEmpty() && t - m_lastSpace < 400 && !password() && endsWithWordThenSpaces(before())) {
         int spaces = 1;
         if (const auto text = before()) {
             int trailing = 0;
@@ -386,8 +508,8 @@ void Backend::space() {
             if (trailing > 0)
                 spaces = trailing;
         }
-        m_sink->deleteBefore(spaces);
-        m_sink->commitText(". ");
+        erase(spaces);
+        commit(". ");
         m_lastSpace = -100000;
         m_pending.reset();
         m_autoSpaced = true;
@@ -398,14 +520,14 @@ void Backend::space() {
     m_lastSpace = t;
     m_pending.reset();
     if (password()) {
-        m_sink->commitText(" ");
+        commit(" ");
         m_typed.clear();
         refresh();
         return;
     }
     if (!m_typed.isEmpty())
         recordCommittedWord(finishWord());
-    m_sink->commitText(" ");
+    commit(" ");
     m_typed.clear();
     m_autoSpaced = false;
     updateAutoShift();
@@ -435,6 +557,7 @@ void Backend::backspace() {
     if (!m_sink || sendLatched("BackSpace") || tryUndoLastCorrection())
         return;
     m_sink->sendKey(TextSink::Key::BackSpace);
+    m_sent.clear();
     if (!m_typed.isEmpty())
         m_typed.chop(m_typed.size() >= 2 && m_typed.back().isLowSurrogate() ? 2 : 1);
     m_autoSpaced = false;
@@ -453,9 +576,10 @@ void Backend::deleteWord() {
             --n;
         while (n > 0 && (text->at(n - 1).isLetterOrNumber() || text->at(n - 1) == '\''))
             --n;
-        m_sink->deleteBefore(std::max<qsizetype>(1, text->size() - n));
+        erase(std::max<qsizetype>(1, text->size() - n));
     } else {
         m_sink->sendKey(TextSink::Key::BackSpace, true);
+        m_sent.clear();
     }
     m_typed.clear();
     m_pending.reset();
@@ -473,6 +597,7 @@ void Backend::enter() {
     if (!m_typed.isEmpty() && !password())
         recordCommittedWord(finishWord());
     m_sink->sendKey(TextSink::Key::Return);
+    noteSent(QStringLiteral("\n"));
     m_typed.clear();
     m_autoSpaced = false;
     updateAutoShift();
@@ -482,6 +607,7 @@ void Backend::enter() {
 void Backend::moveCursor(int columns, int lines) {
     if (!m_sink)
         return;
+    m_sent.clear();
     for (int i = 0; i < std::abs(columns); ++i)
         m_sink->sendKey(columns < 0 ? TextSink::Key::Left : TextSink::Key::Right);
     for (int i = 0; i < std::abs(lines); ++i)
@@ -512,8 +638,8 @@ void Backend::swipeWord(const QString &word, const QStringList &alternatives) {
 
     // A glide straight after a mark ("Hi," + glide) still gets its space.
     if (const auto text = before(); text && !password() && !text->isEmpty() && Punctuation.contains(text->back()))
-        m_sink->commitText(" ");
-    m_sink->commitText(password() ? committed : committed + ' ');
+        commit(" ");
+    commit(password() ? committed : committed + ' ');
     m_autoSpaced = !password();
 
     // "well" and "we'll" glide the same; offer the other in the strip.
@@ -592,7 +718,7 @@ void Backend::pickSuggestion(int index) {
     if (!m_typed.isEmpty()) {
         if (index == 0 && picked == m_typed) {
             m_personal.noteKept(m_typed);
-            m_sink->commitText(" ");
+            commit(" ");
             recordCommittedWord(m_typed);
         } else {
             const int characters = fieldWordBeforeCursor().value_or(m_typed).size();
@@ -611,9 +737,9 @@ void Backend::pickSuggestion(int index) {
     } else {
         // A predicted next word.
         if (text && !text->isEmpty() && !text->back().isSpace())
-            m_sink->commitText(" ");
+            commit(" ");
         const QString word = applyShift(capitalizeForSentenceStart(picked, 0));
-        m_sink->commitText(word + ' ');
+        commit(word + ' ');
         m_autoSpaced = true;
         recordCommittedWord(word);
     }
@@ -683,6 +809,7 @@ bool Backend::sendLatched(const QString &key) {
     if (!m_modifiers || !m_sink)
         return false;
     m_sink->sendCombo(key, m_modifiers);
+    m_sent.clear();
     m_modifiers = 0;
     emit modifiersChanged();
     // Whatever the shortcut did, the word in progress is over.
@@ -704,6 +831,7 @@ void Backend::controlKey(const QString &key) {
     if (sendLatched(key))
         return;
     m_sink->sendCombo(key, 0);
+    m_sent.clear();
     m_typed.clear();
     m_pending.reset();
     m_autoSpaced = false;

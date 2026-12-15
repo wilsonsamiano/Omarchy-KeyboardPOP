@@ -25,16 +25,23 @@ public:
     QString text;
     bool known = true;
     bool secret = false;
+    // What the app reports when it is a beat behind, if it is.
+    std::optional<QString> stale;
+    int returns = 0; // Enter presses, which a held Delete may erase again
 
     void commitText(const QString &t) override { text += t; }
     void deleteBefore(int n) override { text.chop(std::min<qsizetype>(n, text.size())); }
     void sendKey(Key key, bool control) override {
-        if (key == Key::Return)
+        if (key == Key::Return) {
             text += '\n';
+            ++returns;
+        }
         else if (key == Key::BackSpace && !control)
             text.chop(1);
     }
     std::optional<QString> textBeforeCursor() const override {
+        if (stale)
+            return stale;
         return known ? std::optional<QString>(text) : std::nullopt;
     }
     bool isPassword() const override { return secret; }
@@ -93,10 +100,27 @@ private slots:
     void correctsTyposByKeyboardDistance() {
         QCOMPARE(dictionary->bestCorrection("teh"), QString("the"));
         QCOMPARE(dictionary->bestCorrection("keybaord"), QString("keyboard"));
-        QCOMPARE(dictionary->bestCorrection("helo"), QString("help")); // o and p are neighbours
+        QCOMPARE(dictionary->bestCorrection("helo"), QString("hello")); // a doubled letter typed once
+        QCOMPARE(dictionary->bestCorrection("realy"), QString("really"));
+        QCOMPARE(dictionary->bestCorrection("sory"), QString("sorry"));
+        QCOMPARE(dictionary->bestCorrection("finaly"), QString("finally"));
         QVERIFY(dictionary->bestCorrection("the").isEmpty());
         QVERIFY(dictionary->bestCorrection("café").isEmpty()); // accented words are left alone
         QCOMPARE(Dictionary::levenshtein("teh", "the"), 1);
+    }
+
+    void onlyClearFixesAreConfident() {
+        for (const auto &[typo, want] : std::vector<std::pair<QString, QString>>{
+                 {"teh", "the"}, {"adn", "and"}, {"jsut", "just"}, {"realy", "really"},
+                 {"occured", "occurred"}, {"becuase", "because"}, {"recieve", "receive"},
+                 {"tgis", "this"}, {"tgjs", "this"}}) // Wilson's taps on the Surface
+            QCOMPARE(dictionary->confidentCorrection(typo), want);
+        QVERIFY(dictionary->confidentCorrection("waht").isEmpty()); // what or want
+        QVERIFY(dictionary->confidentCorrection("hwo").isEmpty());  // who or how
+        for (const QString &w : {"texting", "googled", "emailing", "zoomed", "lol", "wifi", "whoa", "thx", "wyd", "bff"})
+            QVERIFY2(dictionary->confidentCorrection(w).isEmpty(), qPrintable(w));
+        QVERIFY(dictionary->confidentCorrection("the").isEmpty());
+        QVERIFY(dictionary->confidentCorrection("guinard", {"Guinard"}).isEmpty());
     }
 
     void completesByFrequencyAndContext() {
@@ -335,7 +359,9 @@ private slots:
         QVERIFY(afterRepeat.size() < 25);
         QTest::touchEvent(&window, device).stationary(0).press(1, enterAt.toPoint());
         QTest::touchEvent(&window, device).stationary(0).release(1, enterAt.toPoint());
-        QVERIFY(kb->field.text.contains('\n'));
+        // Counted, not looked for in the text: Delete is still held, and its
+        // next repeat may already have erased the new line again.
+        QCOMPARE(kb->field.returns, 1);
         QTest::touchEvent(&window, device).release(0, deleteAt.toPoint());
     }
 
@@ -534,6 +560,19 @@ private slots:
         QVERIFY(k->backend.shiftOn());
     }
 
+    void lateFieldTextKeepsSecondLetterLowercase() {
+        auto k = keyboard();
+        k->type("H");
+        // The app reports the field as it was before "H" landed.
+        k->field.stale = QString();
+        k->backend.contextChanged();
+        QVERIFY(!k->backend.shiftOn());
+        k->field.stale.reset();
+        k->type("ello. ");
+        QCOMPARE(k->field.text, QString("Hello. "));
+        QVERIFY(k->backend.shiftOn());
+    }
+
     void fixesPronounAndContractions() {
         auto k = keyboard();
         k->backend.toggleShift(); // off: type lowercase on purpose
@@ -566,18 +605,108 @@ private slots:
         QVERIFY(k->backend.shiftOn());
     }
 
-    void suggestsCorrectionsWithoutReplacing() {
+    void fixesClearTyposOnSpace() {
         auto k = keyboard();
         k->backend.toggleShift();
         k->type("see teh ");
-        QCOMPARE(k->field.text, QString("see teh "));
-        QCOMPARE(k->backend.suggestions().value(1), QString("the"));
-        k->backend.pickSuggestion(1);
         QCOMPARE(k->field.text, QString("see the "));
+        QCOMPARE(k->backend.suggestions().first(), QString("teh")); // one tap puts it back
+        k->backend.backspace();
+        QCOMPARE(k->field.text, QString("see teh "));
+        QVERIFY(k->personal.isPersonal("teh"));
         k->field.text.clear();
         k->backend.reset();
         k->type("teh ");
-        QCOMPARE(k->backend.suggestions().value(1), QString("The")); // a sentence start
+        QCOMPARE(k->field.text, QString("teh ")); // learned: left alone now
+        auto fresh = keyboard();
+        fresh->type("Teh ");
+        QCOMPARE(fresh->field.text, QString("The ")); // a sentence start keeps its capital
+    }
+
+    void suggestsUnsureFixesWithoutReplacing() {
+        auto k = keyboard();
+        k->backend.toggleShift();
+        k->type("see waht ");
+        QCOMPARE(k->field.text, QString("see waht ")); // what or want?
+        QCOMPARE(k->backend.suggestions().value(1), QString("what"));
+        k->backend.pickSuggestion(1);
+        QCOMPARE(k->field.text, QString("see what "));
+    }
+
+    void neverFixesInPasswordsOrNames() {
+        auto k = keyboard();
+        k->field.secret = true;
+        k->type("teh ");
+        QCOMPARE(k->field.text, QString("teh "));
+        auto n = keyboard();
+        n->backend.toggleShift();
+        n->type("ask Teh ");
+        QCOMPARE(n->field.text, QString("ask Teh ")); // a capital mid-sentence is a name
+    }
+
+    void doubleSpaceOnlyAfterAWord() {
+        auto k = keyboard();
+        k->backend.toggleShift();
+        k->type("hi,");
+        k->backend.space();
+        time += 200;
+        k->backend.space();
+        QCOMPARE(k->field.text, QString("hi,  "));
+        auto empty = keyboard();
+        empty->backend.space();
+        time += 200;
+        empty->backend.space();
+        QCOMPARE(empty->field.text, QString("  "));
+    }
+
+    void closingMarksDropTheSpaceBefore() {
+        auto k = keyboard();
+        k->backend.toggleShift();
+        k->type("well ,");
+        QCOMPARE(k->field.text, QString("well,"));
+        k->type(" ok .");
+        QCOMPARE(k->field.text, QString("well, ok."));
+    }
+
+    void lateFieldTextKeepsTheWordGoing() {
+        auto k = keyboard();
+        k->backend.toggleShift();
+        k->type("see Hel");
+        // The app reports the field before the last two letters landed.
+        k->field.stale = QString("see H");
+        k->backend.contextChanged();
+        k->field.stale.reset();
+        QCOMPARE(k->backend.suggestions().value(0), QString("Hel")); // still the same word
+        QVERIFY(!k->backend.shiftOn());
+        k->type("lo ");
+        QCOMPARE(k->field.text, QString("see Hello "));
+    }
+
+    void lateFieldTextAfterAWordKeepsShiftOff() {
+        for (const QString &late : {QString(""), QString("Testing")}) {
+            auto k = keyboard();
+            k->type("Testing ");
+            // The app reports the field from before "Testing " landed.
+            k->field.stale = late;
+            k->backend.contextChanged();
+            QVERIFY2(!k->backend.shiftOn(), qPrintable(late));
+            k->backend.swipeWord("this");
+            k->field.stale.reset();
+            QCOMPARE(k->field.text, QString("Testing this "));
+        }
+    }
+
+    void movingTheCursorEndsTheWord() {
+        auto k = keyboard();
+        k->backend.toggleShift();
+        k->type("hello wor");
+        QCOMPARE(k->backend.suggestions().value(0), QString("wor"));
+        time += 2000;
+        k->field.text = "hello "; // the cursor went somewhere else
+        k->backend.contextChanged();
+        QCOMPARE(k->backend.suggestions().value(0), QString());
+        k->type("i ");
+        QCOMPARE(k->field.text, QString("hello I "));
     }
 
     void completesTheWordBeingTyped() {
