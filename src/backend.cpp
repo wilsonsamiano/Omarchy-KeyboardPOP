@@ -6,6 +6,7 @@
 
 #include <QRegularExpression>
 #include <algorithm>
+#include <utility>
 
 namespace {
 
@@ -362,8 +363,14 @@ bool Backend::offerRealWordFix(const QString &word) {
 QString Backend::confidentFix(const QString &word) const {
     if (word.isEmpty() || password() || !m_sink->wantsAutocorrection())
         return {};
-    const QString fix = m_dictionary.confidentCorrection(word, m_personal.allWords());
-    if (fix.isEmpty())
+    return casedAutoFix(word, m_dictionary.confidentCorrection(word, m_personal.allWords()));
+}
+
+// `fix` cased for where it lands, or empty when Space mustn't swap `word`
+// for it by itself.
+QString Backend::casedAutoFix(const QString &word, const QString &fix) const {
+    if (word.isEmpty() || fix.isEmpty() || password() || !m_sink->wantsAutocorrection()
+        || !m_dictionary.mayAutoReplace(word, fix))
         return {};
     if (word[0].isUpper()) {
         const auto text = before();
@@ -373,6 +380,71 @@ QString Backend::confidentFix(const QString &word) const {
     const QString special = m_dictionary.specialCasing(fix.toLower());
     const QString cased = !special.isEmpty() ? special : word[0].isUpper() ? capitalizeFirst(fix) : fix;
     return cased == word ? QString() : cased;
+}
+
+void Backend::noteTap(double x, double y) {
+    m_nextTap = tapdecoder::Point{float(x), float(y)};
+}
+
+void Backend::setLetterGeometry(const tapdecoder::Geometry &geometry) {
+    m_letterGeometry = geometry;
+}
+
+QString Backend::touchModelState() const {
+    return QString::fromStdString(m_touchModel.serialize());
+}
+
+void Backend::setTouchModelState(const QString &state) {
+    m_touchModel = tapdecoder::TouchModel::deserialize(state.toStdString());
+}
+
+// Which word the taps behind `word` most likely meant, ported from
+// SafePop's TapDecoder: where each finger landed, slips, word frequency,
+// the sentence so far and the user's own words. False when the word didn't
+// come from taps alone (a swipe, a pasted letter, an accent), in other
+// languages, and in password fields.
+bool Backend::tapDecode(const QString &word, tapdecoder::Result &result) {
+    if (m_tapsBroken || password() || m_taps.size() != size_t(word.size()) || !m_letterGeometry.valid()
+        || m_dictionary.language() != "en")
+        return false;
+    for (qsizetype i = 0; i < word.size(); ++i)
+        if (char16_t(m_taps[size_t(i)].letter) != word[i].toLower().unicode())
+            return false;
+    if (m_decoderLanguage != m_dictionary.language()) {
+        std::vector<std::string> words;
+        std::vector<int> ranks;
+        for (const QString &w : m_dictionary.swipeWordsLower())
+            words.push_back(w.toStdString());
+        for (int r : m_dictionary.swipeRanks())
+            ranks.push_back(r);
+        if (ranks.size() != words.size())
+            ranks.clear();
+        m_decoder.setWords(words, ranks);
+        m_decoderLanguage = m_dictionary.language();
+    }
+    if (!m_decoder.hasWords())
+        return false;
+    std::vector<std::string> personal;
+    for (const QString &p : m_personal.allWords())
+        personal.push_back(p.toLower().toStdString());
+    std::unordered_map<std::string, int> context;
+    for (const QString &p : predictedNext(contextWordsBeforeCurrent())) {
+        const std::string lower = p.toLower().toStdString();
+        if (!context.count(lower))
+            context.emplace(lower, int(context.size()));
+        if (context.size() >= 8)
+            break;
+    }
+    return m_decoder.decode(m_taps, m_touchModel.adjusted(m_letterGeometry), result, personal, context);
+}
+
+// The word that ended up in the text tells the touch model where this
+// user's fingers land on each of its letters.
+void Backend::learnTouches(const QString &word) {
+    if (m_touchModel.learn(m_taps, word.toLower().toStdString(), m_letterGeometry) && ++m_learnsSinceSave >= 20) {
+        m_learnsSinceSave = 0;
+        emit touchModelLearned();
+    }
 }
 
 // The word just typed is complete (Space, Enter, punctuation): fix what is
@@ -414,6 +486,47 @@ QString Backend::finishWord() {
     }
     const bool innerCapital = std::any_of(check.begin() + std::min<qsizetype>(1, check.size()), check.end(),
                                           [](QChar c) { return c.isUpper(); });
+    // Where the fingers landed, when every letter came from a tap
+    // (SafePop's touch-aware check, Dec 2026).
+    tapdecoder::Result taps;
+    const bool tapped = wholeWord && !innerCapital && tapDecode(check, taps);
+    const QString tapPick = tapped && taps.changed ? QString::fromStdString(taps.word) : QString();
+    const bool tapReplaces = !tapPick.isEmpty() && tapdecoder::ReplacePolicy().shouldReplace(taps);
+    if (tapped && !m_dictionary.isWord(check) && !m_personal.isPersonal(check)) {
+        // A typo: the taps decide. Space fixes it when the word they point
+        // to clearly beats the letters as typed; otherwise the best guess
+        // waits in the strip and the letters stay.
+        const QString fixed = tapReplaces ? casedAutoFix(check, tapPick) : QString();
+        if (!fixed.isEmpty()) {
+            replaceBefore(check.size(), fixed);
+            m_lastCorrected = Correction{check, fixed};
+            learnTouches(fixed);
+            return fixed;
+        }
+        const QString offer = !tapPick.isEmpty() ? tapPick : m_dictionary.bestCorrection(check, m_personal.allWords());
+        if (!offer.isEmpty()) {
+            const QString offerCasing = m_dictionary.specialCasing(offer);
+            m_pending = Correction{check, offerCasing.isEmpty() ? capitalizeForSentenceStart(offer, check.size())
+                                                                : offerCasing};
+        }
+        learnWord(check);
+        learnTouches(check);
+        return check;
+    }
+    if (tapped && tapReplaces && !m_personal.isPersonal(check)) {
+        // A real word, but the taps landed so far from its keys that
+        // another word is overwhelmingly more likely; a tap near a key's
+        // centre never gets here. Delete puts it back.
+        const QString fixed = casedAutoFix(check, tapPick);
+        if (!fixed.isEmpty()) {
+            replaceBefore(check.size(), fixed);
+            m_lastCorrected = Correction{check, fixed};
+            learnTouches(fixed);
+            return fixed;
+        }
+    }
+    if (tapped)
+        learnTouches(check);
     if (!m_dictionary.isWord(check) && !m_personal.isPersonal(check) && isAscii(check) && !innerCapital) {
         // A clear typo is fixed right away (Wilson, Dec 2026: "only
         // confident fixes, one-tap undo"); the typed word stays in the
@@ -447,16 +560,27 @@ void Backend::typeCharacter(const QString &text) {
     // Shortcuts use the plain key. Shift stays out of them: it is often on
     // by itself at the start of a field, which would turn Ctrl+C into
     // Ctrl+Shift+C.
-    if (m_modifiers && sendLatched(text.toLower()))
+    if (m_modifiers && sendLatched(text.toLower())) {
+        m_nextTap.reset();
         return;
+    }
     m_lastCorrected.reset();
     m_swipeAlternative.reset();
     const QChar first = text.front();
+    const auto tapAt = std::exchange(m_nextTap, std::nullopt);
     const bool continuesWord = first.isLetter() || (!m_typed.isEmpty() && (first == '\'' || first.isDigit()));
 
     if (continuesWord) {
-        if (m_typed.isEmpty())
+        if (m_typed.isEmpty()) {
             m_typedHadUpper = false;
+            m_taps.clear();
+            m_tapsBroken = false;
+        }
+        const char16_t lower = first.toLower().unicode();
+        if (tapAt && text.size() == 1 && lower >= u'a' && lower <= u'z')
+            m_taps.push_back({tapAt->x, tapAt->y, char(lower)});
+        else
+            m_tapsBroken = true;
         m_pending.reset();
         m_typed += text;
         m_lastLetterAt = now();
@@ -560,6 +684,8 @@ void Backend::backspace() {
     m_sent.clear();
     if (!m_typed.isEmpty())
         m_typed.chop(m_typed.size() >= 2 && m_typed.back().isLowSurrogate() ? 2 : 1);
+    if (m_taps.size() > size_t(m_typed.size()))
+        m_taps.resize(size_t(m_typed.size()));
     m_autoSpaced = false;
     m_swipeAlternative.reset();
     updateAutoShift();

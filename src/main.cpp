@@ -157,6 +157,10 @@ int main(int argc, char *argv[]) {
     QObject::connect(&theme, &Theme::changed, [&] { settings.setValue("style", theme.style()); });
     Placement placement(settings);
     backend.setLanguage(settings.value("language", "en").toString());
+    // Where this user's fingers land on each key, learned as they type.
+    backend.setTouchModelState(settings.value("touchModel").toString());
+    auto saveTouchModel = [&] { settings.setValue("touchModel", backend.touchModelState()); };
+    QObject::connect(&backend, &Backend::touchModelLearned, saveTouchModel);
     QObject::connect(&backend, &Backend::languageChanged, [&] { settings.setValue("language", backend.language()); });
 
     auto *wayland = offscreen ? nullptr : app.nativeInterface<QNativeInterface::QWaylandApplication>();
@@ -318,6 +322,7 @@ int main(int argc, char *argv[]) {
     QObject::connect(&touch, &TouchWatcher::keyboardAttached, [&] { hideForHardware("keyboard attached"); });
     QObject::connect(&input, &WaylandInput::contextChanged, &backend, &Backend::contextChanged);
     QObject::connect(&app, &QCoreApplication::aboutToQuit, &personal, &Personal::flush);
+    QObject::connect(&app, &QCoreApplication::aboutToQuit, saveTouchModel);
 
     run(command == "toggle" ? "show" : request);
     return app.exec();

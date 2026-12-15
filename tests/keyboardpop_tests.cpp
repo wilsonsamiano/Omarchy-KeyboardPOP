@@ -867,6 +867,162 @@ private slots:
         }
     }
 
+    // ---- Taps (SafePop's touch-aware check at Space) ----
+
+    // A plain QWERTY grid, keys 40 px apart, so tests can tap a key's
+    // centre or its edge.
+    static tapdecoder::Geometry grid() {
+        tapdecoder::Geometry g;
+        const char *rows[3] = {"qwertyuiop", "asdfghjkl", "zxcvbnm"};
+        const float left[3] = {20, 40, 80};
+        for (int r = 0; r < 3; ++r)
+            for (int i = 0; rows[r][i]; ++i) {
+                const int k = rows[r][i] - 'a';
+                g.centre[k] = {left[r] + 40.f * i, 20.f + 40.f * r};
+                g.known[k] = true;
+            }
+        g.keyWidth = g.keyHeight = 40;
+        return g;
+    }
+    // Taps each letter of `word`, at its centre plus `nudge` px across for
+    // the letters listed in `nudged` (by position).
+    static void tap(Keyboard &k, const QString &word, float nudge = 0, const QList<int> &nudged = {}) {
+        const tapdecoder::Geometry g = grid();
+        for (int i = 0; i < word.size(); ++i) {
+            const auto centre = g.centre[word[i].toLower().unicode() - u'a'];
+            k.backend.noteTap(centre.x + (nudged.contains(i) ? nudge : 0), centre.y);
+            k.backend.typeCharacter(QString(word[i]));
+        }
+    }
+
+    void tapsOnRealWordsStay() {
+        auto k = keyboard();
+        k->backend.setLetterGeometry(grid());
+        for (QString w : {"form", "the", "were"}) {
+            tap(*k, w);
+            k->backend.space();
+        }
+        QCOMPARE(k->field.text, QString("form the were "));
+    }
+
+    void edgeTapsFollowTheWord() {
+        auto k = keyboard();
+        k->backend.setLetterGeometry(grid());
+        // The last tap landed on W's right edge, next to E.
+        tap(*k, "thw", 17, {2});
+        k->backend.space();
+        QCOMPARE(k->field.text, QString("the "));
+        // Delete puts the letters back, as for any automatic fix.
+        k->backend.backspace();
+        QCOMPARE(k->field.text, QString("thw "));
+    }
+
+    void tapsFixEdgeTypos() {
+        auto k = keyboard();
+        k->backend.setLetterGeometry(grid());
+        // W's right edge again: "hwllo" is two slips from anything for the
+        // letters-only check, one edge tap from "hello" for the taps.
+        tap(*k, "hwllo", 17, {1});
+        k->backend.space();
+        QCOMPARE(k->field.text, QString("hello "));
+    }
+
+    void unknownWordsTappedCleanlyStay() {
+        auto k = keyboard();
+        k->backend.setLetterGeometry(grid());
+        tap(*k, "hyprland");
+        k->backend.space();
+        tap(*k, "waybar");
+        k->backend.space();
+        QCOMPARE(k->field.text, QString("hyprland waybar "));
+    }
+
+    void tapsAreIgnoredInPasswordsAndWithoutPositions() {
+        auto k = keyboard();
+        k->backend.setLetterGeometry(grid());
+        k->field.secret = true;
+        tap(*k, "thw", 17, {2});
+        k->backend.space();
+        QCOMPARE(k->field.text, QString("thw "));
+        auto plain = keyboard();
+        plain->backend.setLetterGeometry(grid());
+        plain->type("hyprland "); // no positions: the old letters-only check
+        QCOMPARE(plain->field.text, QString("hyprland "));
+    }
+
+    void backspaceKeepsTapsInStep() {
+        auto k = keyboard();
+        k->backend.setLetterGeometry(grid());
+        tap(*k, "thx");
+        k->backend.backspace();
+        tap(*k, "w", 17, {0});
+        k->backend.space();
+        QCOMPARE(k->field.text, QString("the "));
+    }
+
+    void touchModelLearnsAndSurvivesASave() {
+        auto k = keyboard();
+        k->backend.setLetterGeometry(grid());
+        int saves = 0;
+        connect(&k->backend, &Backend::touchModelLearned, this, [&] { ++saves; });
+        // Every tap a little low and to the right, as most people's are.
+        const tapdecoder::Geometry g = grid();
+        for (int n = 0; n < 40; ++n)
+            for (QString w : {"the ", "and "}) {
+                for (QChar c : w) {
+                    if (c == ' ') {
+                        k->backend.space();
+                        continue;
+                    }
+                    const auto centre = g.centre[c.unicode() - u'a'];
+                    k->backend.noteTap(centre.x + 6, centre.y + 8);
+                    k->backend.typeCharacter(QString(c));
+                }
+            }
+        QVERIFY(saves >= 3);
+        const QString state = k->backend.touchModelState();
+        QVERIFY(!state.isEmpty());
+        auto again = keyboard();
+        again->backend.setTouchModelState(state);
+        QCOMPARE(again->backend.touchModelState(), state);
+        // A damaged setting starts over instead of failing.
+        again->backend.setTouchModelState("v1;garbage");
+        auto fresh = keyboard();
+        QCOMPARE(again->backend.touchModelState(), fresh->backend.touchModelState());
+    }
+
+    void keyboardViewPublishesLetterKeys() {
+        Dictionary &d = *dictionary;
+        Personal personal(d, home.filePath("view-personal.json"));
+        Backend backend(d, personal);
+        FakeField field;
+        backend.setSink(&field);
+        backend.reset();
+        KeyboardView view;
+        view.setSize(QSizeF(960, 200));
+        view.setBackend(&backend);
+        // A tap at a letter's centre through the view's own geometry: if
+        // the view told the backend nothing, "thw" would stay.
+        int t = -1, h = -1, w = -1;
+        for (int i = 0; i < view.keys().size(); ++i) {
+            const QString out = view.keys()[i].key.output.toLower(); // Shift may be on
+            if (out == "t") t = i;
+            if (out == "h") h = i;
+            if (out == "w") w = i;
+        }
+        QVERIFY(t >= 0 && h >= 0 && w >= 0);
+        const auto at = [&](int i, double nudge = 0) {
+            const QRectF r = view.keys()[i].rect;
+            backend.noteTap(r.center().x() + nudge, r.center().y());
+            backend.typeCharacter(view.keys()[i].key.output.toLower());
+        };
+        at(t);
+        at(h);
+        at(w, view.keys()[w].rect.width() * .45);
+        backend.space();
+        QCOMPARE(field.text, QString("the "));
+    }
+
 private:
     static void write(const QString &path, const QByteArray &contents) {
         QFile file(path);

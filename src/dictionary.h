@@ -36,6 +36,10 @@ public:
     // fixes, one-tap undo").
     QString confidentCorrection(const QString &word, const QStringList &personal = {},
                                 const QStringList &boost = {}) const;
+    // Whether Space may swap `word` for `fix` by itself: never for the
+    // words people type on purpose (ok, lol...) or for a plural, past
+    // tense or other ending of the fix.
+    bool mayAutoReplace(const QString &word, const QString &fix) const;
     // A valid word the context says is probably another (form/from, their/there).
     QString contextualAlternative(const QString &word, const QStringList &predicted) const;
     // The word a traced letter sequence most likely spells, by letters only.

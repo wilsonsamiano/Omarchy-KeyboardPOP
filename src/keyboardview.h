@@ -9,6 +9,7 @@
 #include <QRectF>
 #include <QTimer>
 #include <QVector>
+#include <optional>
 
 #include "backend.h"
 
@@ -106,7 +107,11 @@ private:
     void move(QPointF point);
     void release(QPointF point, bool cancelled = false);
     // Does what the key at `index` does when tapped.
-    void fireKey(int index, bool deleteRepeated = false);
+    // tap: where the finger landed, passed on with a letter so Space can
+    // tell which word the taps meant.
+    void fireKey(int index, bool deleteRepeated = false, std::optional<QPointF> tap = std::nullopt);
+    // Tells the backend where the letter keys are.
+    void publishLetterGeometry();
     void resetGesture();
     void onLongPress();
     void onSpaceHold();

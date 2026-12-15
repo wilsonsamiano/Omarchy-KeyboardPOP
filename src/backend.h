@@ -6,6 +6,7 @@
 #include <functional>
 #include <optional>
 
+#include "tapdecoder.h"
 #include "textsink.h"
 
 class Dictionary;
@@ -52,6 +53,17 @@ public:
     QString previousWord() const { return m_previousWord; }
     QStringList contextWords() const { return m_contextWords; }
 
+    // Where the finger landed for the letter about to be typed, in the
+    // keyboard view's coordinates; the next typeCharacter takes it. Space
+    // uses the taps to tell which word was meant.
+    void noteTap(double x, double y);
+    // Letter key centres and sizes, from the keyboard view's layout.
+    void setLetterGeometry(const tapdecoder::Geometry &geometry);
+    // What the keyboard has learned about where this user's fingers land,
+    // as text for the settings file.
+    QString touchModelState() const;
+    void setTouchModelState(const QString &state);
+
     Q_INVOKABLE void typeCharacter(const QString &text);
     Q_INVOKABLE void space();
     Q_INVOKABLE void backspace();
@@ -80,6 +92,8 @@ signals:
     void modifiersChanged();
     void languageChanged();
     void statusChanged();
+    // The touch model learned another 20 words: a good time to save it.
+    void touchModelLearned();
 
 private:
     // Sends `key` as a shortcut when a modifier is latched, then lets the
@@ -96,6 +110,9 @@ private:
     void replaceBefore(int characters, const QString &text);
     int trailingSpaces() const;
     QString confidentFix(const QString &word) const;
+    QString casedAutoFix(const QString &word, const QString &fix) const;
+    bool tapDecode(const QString &word, tapdecoder::Result &result);
+    void learnTouches(const QString &word);
     void recordCommittedWord(const QString &word);
     void learnWord(const QString &word);
     bool offerRealWordFix(const QString &word);
@@ -118,6 +135,15 @@ private:
     QElapsedTimer m_elapsed;
 
     QString m_typed;
+    // One tap per letter of m_typed, while every letter came from a tap.
+    std::vector<tapdecoder::Tap> m_taps;
+    bool m_tapsBroken = false;
+    std::optional<tapdecoder::Point> m_nextTap;
+    tapdecoder::Geometry m_letterGeometry;
+    tapdecoder::Decoder m_decoder;
+    QString m_decoderLanguage;
+    tapdecoder::TouchModel m_touchModel;
+    int m_learnsSinceSave = 0;
     bool m_typedHadUpper = false;
     bool m_autoSpaced = false; // a space this keyboard added after a word
     bool m_shiftOn = false, m_shiftLock = false;

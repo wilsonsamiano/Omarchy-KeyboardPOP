@@ -91,6 +91,7 @@ void KeyboardView::setBackend(Backend *backend) {
         connect(m_backend, &Backend::modifiersChanged, this, [this] { update(); });
     }
     rebuild();
+    publishLetterGeometry();
     emit backendChanged();
 }
 
@@ -295,6 +296,30 @@ void KeyboardView::layoutKeys() {
         }
         top += thisHeight + Gap;
     }
+    publishLetterGeometry();
+}
+
+void KeyboardView::publishLetterGeometry() {
+    if (!m_backend || m_mode != Mode::Letters)
+        return;
+    tapdecoder::Geometry geometry;
+    for (const PlacedKey &placed : m_keys) {
+        const Key &k = placed.key;
+        if (k.action != Action::Char || k.output.size() != 1)
+            continue;
+        const char16_t c = k.output[0].toLower().unicode();
+        if (c < u'a' || c > u'z')
+            continue;
+        const int i = c - u'a';
+        geometry.centre[i] = {float(placed.rect.center().x()), float(placed.rect.center().y())};
+        geometry.known[i] = true;
+    }
+    const int q = 'q' - 'a', w = 'w' - 'a', a = 'a' - 'a';
+    if (geometry.known[q] && geometry.known[w] && geometry.known[a]) {
+        geometry.keyWidth = geometry.centre[w].x - geometry.centre[q].x;
+        geometry.keyHeight = geometry.centre[a].y - geometry.centre[q].y;
+    }
+    m_backend->setLetterGeometry(geometry);
 }
 
 void KeyboardView::geometryChange(const QRectF &newGeometry, const QRectF &oldGeometry) {
@@ -379,7 +404,7 @@ void KeyboardView::touchEvent(QTouchEvent *event) {
                 update();
                 // Lifting off the key, like on any key, cancels it.
                 if (keyAt(point.position()) == key)
-                    fireKey(key);
+                    fireKey(key, false, point.pressPosition());
             } else if (point.id() == m_touchId) {
                 release(point.position());
                 m_touchId = -1;
@@ -559,6 +584,7 @@ void KeyboardView::release(QPointF point, bool cancelled) {
     const bool wasSwipe = m_mode == Mode::Letters && distinct.size() >= 2 && traceLength > 50 && !shortFastTwoLetter;
 
     const int pressed = m_pressed, downIndex = m_downIndex;
+    const QPointF downPoint = m_downPoint;
     const QString flick = m_flick;
     const bool wasCursor = m_cursorMode, wasVariant = m_variantMode, deleteRepeated = m_deleteRepeated;
     const QString variant = m_variants.value(m_variantSelected);
@@ -588,17 +614,21 @@ void KeyboardView::release(QPointF point, bool cancelled) {
             m_backend->swipeWord(swipe.first(), swipe.mid(1));
         return;
     }
-    fireKey(pressed, deleteRepeated);
+    fireKey(pressed, deleteRepeated, downPoint);
 }
 
-void KeyboardView::fireKey(int index, bool deleteRepeated) {
+void KeyboardView::fireKey(int index, bool deleteRepeated, std::optional<QPointF> tap) {
     if (index < 0 || index >= m_keys.size() || !m_backend)
         return;
     const Key key = m_keys[index].key;
     switch (key.action) {
     case Action::Shift: m_backend->toggleShift(); break;
     case Action::Mode: setMode(key.target); break;
-    case Action::Char: m_backend->typeCharacter(key.output); break;
+    case Action::Char:
+        if (tap && isLetterKey(index))
+            m_backend->noteTap(tap->x(), tap->y());
+        m_backend->typeCharacter(key.output);
+        break;
     case Action::Space: m_backend->space(); break;
     case Action::Delete:
         if (!deleteRepeated)

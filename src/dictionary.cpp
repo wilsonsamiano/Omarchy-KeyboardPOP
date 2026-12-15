@@ -444,6 +444,11 @@ QString Dictionary::confidentCorrection(const QString &word, const QStringList &
     return r->word;
 }
 
+bool Dictionary::mayAutoReplace(const QString &word, const QString &fix) const {
+    const QString w = word.toLower();
+    return !neverAutocorrect().contains(w) && !looksLikeInflection(w, fix.toLower());
+}
+
 QString Dictionary::contextualAlternative(const QString &word, const QStringList &predicted) const {
     const QString w = word.toLower();
     if (w.size() < 2 || predicted.isEmpty() || !m_wordSet.contains(w))
