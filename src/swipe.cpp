@@ -79,6 +79,8 @@ constexpr double SigmaLength = .15; // log ratio of path lengths
 constexpr double EndRadius = 1.25;  // how far from the landing key a word may start
 constexpr double PersonalRank = 150;
 constexpr double MaxLetterError = 1.6;
+constexpr double PairWeight = .25;   // word pairs, as in SafePop's SwipeDecoder
+constexpr double UnigramNorm = 8.1; // sum of 1/(rank + 30) over the word list
 
 QVector<QPointF> smoothOnce(const QVector<QPointF> &points) {
     if (points.size() < 3)
@@ -252,6 +254,13 @@ QStringList matchSwipeShapes(const SwipeTrace &trace, const Dictionary &dictiona
         const double lr = std::log((tLen + .5) / (glideLength + .5));
         cost += lr * lr / (2 * SigmaLength * SigmaLength);
         cost += std::log(rank + 30);
+        // Word pairs, as in the tap check: a bonus on the rank cost, so a
+        // word the pair model has never seen keeps exactly its old cost.
+        if (!trace.nextProb.empty()) {
+            const auto pb = trace.nextProb.find(lower.toStdString());
+            if (pb != trace.nextProb.end() && pb->second > 0)
+                cost -= std::log(1 + PairWeight * pb->second * (rank + 30) * UnigramNorm);
+        }
         const auto ctx = context.constFind(lower);
         if (ctx != context.constEnd())
             cost -= ctx.value() < 3 ? 2.2 : 1.4;

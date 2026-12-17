@@ -10,15 +10,16 @@ ApplicationWindow {
     id: win
     visible: false
     title: "KeyboardPOP"
-    // Docked it spans the screen; floating it is a smaller card.
-    width: floating ? Math.min(Screen.width - 24, 700) : Screen.width
+    // Docked it spans the screen; floating it is a smaller card, and micro
+    // a much smaller one, mainly for gliding (keys about 0.6 of the size).
+    width: micro ? Math.min(Screen.width - 24, 420) : floating ? Math.min(Screen.width - 24, 700) : Screen.width
     // The typing rows, plus a slimmer control row (Esc, Tab, Ctrl, Alt,
     // Super, arrows) on top, and floating a grab handle above the strip.
     // Docked it stays compact so the space above it still fits apps with a
     // tall minimum window height (Grok Bot won't go under 562px; on an
     // 864px screen this leaves 565px for windows).
     height: handleHeight + stripHeight
-            + Math.round(Math.min(260, Math.max(170, Screen.height * 0.25)) * (floating ? 1.015 : 0.94))
+            + Math.round(Math.min(260, Math.max(170, Screen.height * 0.25)) * (micro ? 0.6 : floating ? 1.015 : 0.94))
     color: floating ? "transparent" : palette_.background
 
     Material.theme: Material.Dark
@@ -26,6 +27,7 @@ ApplicationWindow {
     Material.roundedScale: theme.radius
 
     readonly property bool floating: placement.floating
+    readonly property bool micro: placement.micro
     readonly property int stripHeight: 44
     readonly property int handleHeight: floating ? 36 : 0
     readonly property int cardRadius: Math.max(theme.radius, 12)
@@ -176,13 +178,14 @@ ApplicationWindow {
                 }
             }
 
-            // Float the keyboard, or dock it again. The icon shows where it
-            // goes: a card lifted off the bottom, or a bar along it.
+            // The keyboard's size: docked, floating, then micro, then docked
+            // again. The icon shows where it goes next: a card lifted off the
+            // bottom, a smaller card, or a bar along it.
             StripButton {
                 id: placeButton
                 anchors { right: hideButton.left; top: parent.top; bottom: parent.bottom }
                 width: 52
-                onTapped: placement.floating = !placement.floating
+                onTapped: placement.nextSize()
                 Item {
                     anchors.centerIn: parent
                     width: 22; height: 18
@@ -198,7 +201,12 @@ ApplicationWindow {
                         color: win.textColor
                     }
                     Rectangle {
-                        visible: win.floating
+                        visible: win.floating && !win.micro
+                        x: 8; y: 7; width: 7; height: 4; radius: 1
+                        color: win.textColor
+                    }
+                    Rectangle {
+                        visible: win.micro
                         x: 3; y: parent.height - 7; width: parent.width - 6; height: 4; radius: 1
                         color: win.textColor
                     }

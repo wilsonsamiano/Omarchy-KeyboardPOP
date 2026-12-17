@@ -15,7 +15,7 @@ namespace {
 // text-input-unstable-v3 content purposes and hints, which input-method-v2
 // passes through unchanged.
 enum : uint32_t {
-    PurposeDigits = 2, PurposeNumber = 3, PurposePhone = 4, PurposeUrl = 5, PurposeEmail = 6,
+    PurposeNormal = 0, PurposeAlpha = 1, PurposeDigits = 2, PurposeNumber = 3, PurposePhone = 4, PurposeUrl = 5, PurposeEmail = 6,
     PurposePassword = 8, PurposePin = 9, PurposeTerminal = 13,
     HintLowercase = 0x8, HintHiddenText = 0x40, HintSensitiveData = 0x80,
 };
@@ -238,6 +238,14 @@ bool WaylandInput::wantsAutocorrection() const {
     default:
         return !isPassword();
     }
+}
+
+bool WaylandInput::wantsLearning() const {
+    // Only fields that say what they are: typing into whatever window has
+    // focus (another input method running) could be anything.
+    if (!committingThroughInputMethod())
+        return false;
+    return (m_state.purpose == PurposeNormal || m_state.purpose == PurposeAlpha) && !isPassword();
 }
 
 void WaylandInput::resetContext() {

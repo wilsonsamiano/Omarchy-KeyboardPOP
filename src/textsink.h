@@ -33,4 +33,9 @@ public:
     // False in password, e-mail, URL, number, and terminal fields: Space
     // never replaces a word there.
     virtual bool wantsAutocorrection() const { return !isPassword(); }
+    // True only in ordinary text fields, where the private typing log may
+    // keep what was typed: never in password, PIN, e-mail, web address,
+    // phone, number, name, date or terminal fields, or when the kind of
+    // field isn't known.
+    virtual bool wantsLearning() const { return wantsAutocorrection(); }
 };

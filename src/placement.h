@@ -19,6 +19,10 @@ namespace LayerShellQt { class Window; }
 class Placement : public QObject {
     Q_OBJECT
     Q_PROPERTY(bool floating READ floating WRITE setFloating NOTIFY floatingChanged)
+    // A much smaller floating card, mainly for gliding (Dec 2026, from
+    // SafePop's three sizes). Only while floating.
+    Q_PROPERTY(bool micro READ micro NOTIFY floatingChanged)
+    Q_PROPERTY(QString size READ size NOTIFY floatingChanged)
 
 public:
     explicit Placement(QSettings &settings, QObject *parent = nullptr);
@@ -28,6 +32,12 @@ public:
 
     bool floating() const { return m_floating; }
     void setFloating(bool floating);
+    bool micro() const { return m_floating && m_micro; }
+    // "docked", "floating" or "micro".
+    QString size() const;
+    void setSize(const QString &size);
+    // The strip's size button: docked, floating, micro, then docked again.
+    Q_INVOKABLE void nextSize();
 
     // The touchscreen, for following a finger by where it really is.
     void setTouch(TouchWatcher *touch);
@@ -60,6 +70,7 @@ private:
     QPointer<QQuickWindow> m_window;
     LayerShellQt::Window *m_layer = nullptr;
     bool m_floating = false;
+    bool m_micro = false;
     bool m_placed = false;  // a floating position has been chosen
     QPoint m_offset;        // left margin, bottom margin
     // A move sent to the compositor that the window has not shown yet.

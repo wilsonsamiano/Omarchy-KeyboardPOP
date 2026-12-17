@@ -1,8 +1,10 @@
 // Tap-typing accuracy benchmark for KeyboardPOP (Dec 2026).
 //
 // Plain C++ with no Qt, so it builds with nothing but a compiler:
-//   g++ -O2 -std=c++17 -Isrc tests/tap_accuracy_sim.cpp src/tapdecoder.cpp -o /tmp/tapsim
+//   g++ -O2 -std=c++17 -Isrc tests/tap_accuracy_sim.cpp src/tapdecoder.cpp src/pairmodel.cpp -o /tmp/tapsim
 //   /tmp/tapsim src/data
+//   SENTENCES=overheard.txt /tmp/tapsim src/data   (word pairs and the
+//   earlier-word fix, typed in real sentences; see sentenceRun)
 //
 // There is no recorded tap data yet, so this simulates a finger on the
 // docked keyboard as KeyboardView lays it out on a Surface Go 2 (1280x853
@@ -20,6 +22,7 @@
 // Dictionary::confidentCorrection (ported below as it is in
 // dictionary.cpp, minus brand names). New: the same letters on screen,
 // then the tap decoder (and the learned touch model) decides at Space.
+#include "pairmodel.h"
 #include "tapdecoder.h"
 
 #include <algorithm>
@@ -29,6 +32,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <map>
+#include <optional>
 #include <random>
 #include <set>
 #include <string>
@@ -430,6 +434,143 @@ std::set<std::string> rankCasingKeys(const std::string &path) {
     return keys;
 }
 
+
+// ---- Sentences: word pairs and the earlier-word fix (Dec 2026) ----------
+//
+// SafePop measured these on the second half of NLTK's webtext
+// "overheard.txt" (everyday overheard speech, held out: the pair tables
+// were never built from it). Each sentence is typed word by word as
+// above; Space decides each word as the keyboard does:
+//   plain : the tap decoder alone (as on the accuracy branch)
+//   pairs : + P(word | the word before) from the pair model
+//   fix   : + the earlier word checked again once the next is typed
+struct SentenceScore {
+    int words = 0, right = 0, clean = 0, falseFix = 0, fixed = 0, broke = 0;
+};
+
+std::vector<std::vector<std::string>> sentencesFrom(const std::string &path) {
+    std::vector<std::vector<std::string>> out;
+    const auto lines = readLines(path);
+    for (size_t i = lines.size() / 2; i < lines.size(); ++i) { // held-out half
+        std::string line = lines[i];
+        const size_t colon = line.find(": ");
+        if (colon != std::string::npos && colon < 40)
+            line = line.substr(colon + 2);
+        std::vector<std::string> words;
+        std::string cur;
+        for (char c : line + " ") {
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '\'')
+                cur += char(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);
+            else if (!cur.empty()) {
+                words.push_back(cur);
+                cur.clear();
+            }
+        }
+        if (words.size() >= 2)
+            out.push_back(words);
+    }
+    return out;
+}
+
+void sentenceRun(const Sim &sim, const pairmodel::PairModel &pairs, const Typist &ty,
+                 const std::vector<std::vector<std::string>> &sentences) {
+    SentenceScore plain, withPairs, withFix;
+    std::unordered_map<std::string, int> rankOf;
+    for (size_t i = 0; i < sim.old.pool.size(); ++i)
+        rankOf.emplace(sim.old.pool[i], int(i));
+    const std::unordered_map<std::string, int> noContext;
+    std::mt19937 rnd(21);
+    std::vector<Tap> taps;
+    for (const auto &sentence : sentences) {
+        // The text so far for each pipeline, and the last word kept as
+        // tapped (for the fix).
+        std::vector<std::string> outPairs, outFix;
+        struct Kept {
+            std::vector<Tap> taps;
+            size_t at;
+        };
+        std::optional<Kept> kept;
+        for (size_t i = 0; i < sentence.size(); ++i) {
+            const std::string &w = sentence[i];
+            const bool plainWord = std::all_of(w.begin(), w.end(), [](char c) { return c >= 'a' && c <= 'z'; });
+            if (!plainWord || !sim.typeTaps(sim.aim(w, ty, rnd), taps)) {
+                // Not typed by taps here (an apostrophe, or a stray tap on
+                // a non-letter key): it goes in as meant, and breaks the fix.
+                outPairs.push_back(w);
+                outFix.push_back(w);
+                kept.reset();
+                continue;
+            }
+            const std::string typed = Sim::literal(taps);
+            auto decide = [&](const pairmodel::Probs *next) {
+                Result r;
+                PairHints hints;
+                hints.nextProb = next;
+                if (sim.decoder.decode(taps, sim.geometry, r, {}, noContext, 3, hints) && sim.policy.shouldReplace(r)
+                    && !sim.old.looksLikeInflection(typed, r.word))
+                    return r.word;
+                return typed;
+            };
+            const std::string a = decide(nullptr);
+            const pairmodel::Probs next = i > 0 ? pairs.nextProb(outPairs.back()) : pairmodel::Probs();
+            const std::string b = decide(&next);
+            const pairmodel::Probs nextFix = i > 0 ? pairs.nextProb(outFix.back()) : pairmodel::Probs();
+            const std::string c = decide(&nextFix);
+            for (auto [score, got] : {std::pair{&plain, a}, {&withPairs, b}}) {
+                ++score->words;
+                score->right += got == w;
+                if (typed == w) {
+                    ++score->clean;
+                    score->falseFix += got != w;
+                }
+            }
+            outPairs.push_back(b);
+            outFix.push_back(c);
+            // The earlier word, checked again now that this one is known.
+            if (kept && c == typed && sim.old.isWord(c)) {
+                const size_t at = kept->at;
+                const std::string before = outFix[at];
+                const pairmodel::Probs prevProb = at > 0 ? pairs.nextProb(outFix[at - 1]) : pairmodel::Probs();
+                PairHints hints;
+                hints.nextProb = &prevProb;
+                const auto rank = rankOf.find(c);
+                hints.followRank = rank == rankOf.end() ? 20000 : rank->second;
+                hints.followProb = [&](const std::string &cand) { return pairs.pairProb(cand, c); };
+                Result r;
+                if (sim.decoder.decode(kept->taps, sim.geometry, r, {}, noContext, 3, hints)
+                    && sim.policy.shouldReplaceWithNext(r) && r.word != before
+                    && !sim.old.looksLikeInflection(before, r.word)) {
+                    outFix[at] = r.word;
+                    if (r.word == sentence[at])
+                        ++withFix.fixed;
+                    else if (before == sentence[at]) {
+                        ++withFix.broke;
+                        if (std::getenv("SHOW_BROKEN"))
+                            std::printf("  broke: %s %s -> %s %s\n", before.c_str(), c.c_str(), r.word.c_str(),
+                                        c.c_str());
+                    }
+                }
+            }
+            kept.reset();
+            if (c == typed)
+                kept = Kept{taps, outFix.size() - 1};
+        }
+        for (size_t i = 0; i < sentence.size(); ++i) {
+            const std::string &w = sentence[i];
+            if (!std::all_of(w.begin(), w.end(), [](char ch) { return ch >= 'a' && ch <= 'z'; }))
+                continue;
+            ++withFix.words;
+            withFix.right += outFix[i] == w;
+        }
+    }
+    auto pct = [](int a, int b) { return b ? 100.0 * a / b : 0.0; };
+    std::printf("%-6s sentence words right: plain %.2f%% | + word pairs %.2f%% | + earlier-word fix %.2f%% "
+                "(%d fixed, %d broken); clean words changed: plain %.2f%%, pairs %.2f%%\n",
+                ty.name, pct(plain.right, plain.words), pct(withPairs.right, withPairs.words),
+                pct(withFix.right, withFix.words), withFix.fixed, withFix.broke, pct(plain.falseFix, plain.clean),
+                pct(withPairs.falseFix, withPairs.clean));
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -474,6 +615,27 @@ int main(int argc, char **argv) {
     std::printf("keys %.0f x %.0f px pitch (letter key %.0f x %.0f px)\n", sim.geometry.keyWidth,
                 sim.geometry.keyHeight, sim.keys[10].rect.w, sim.keys[10].rect.h);
     const Typist typists[] = {{"neat", 1.4, .2, .8, .008}, {"normal", 2.0, .3, 1.2, .012}, {"sloppy", 2.8, .4, 1.6, .02}};
+    if (const char *path = std::getenv("SENTENCES")) {
+        pairmodel::PairModel pairs;
+        for (const std::string &line : readLines(data + "/ngram_model.txt"))
+            pairs.addNgramLine(line);
+        pairs.finishNgrams();
+        if (!std::getenv("NO_BOOKS"))
+            for (const std::string &line : readLines(data + "/books_pairs.txt"))
+                pairs.addBooksLine(line);
+        if (const char *m = std::getenv("NEXT_MARGIN"))
+            sim.policy.nextRealWordMargin = std::stof(m);
+        if (const char *m = std::getenv("NEXT_LEAD"))
+            sim.policy.nextRealWordLead = std::stof(m);
+        auto sentences = sentencesFrom(path);
+        if (const char *max = std::getenv("MAX_SENTENCES"))
+            if (sentences.size() > size_t(std::atoi(max)))
+                sentences.resize(size_t(std::atoi(max)));
+        std::printf("%zu held-out sentences\n", sentences.size());
+        for (const Typist &ty : typists)
+            sentenceRun(sim, pairs, ty, sentences);
+        return 0;
+    }
     const int n = argc > 4 ? std::stoi(argv[4]) : 3000;
     for (const Typist &ty : typists) {
         const auto oldScore = sim.run(ty, n, 21, [&](const std::vector<Tap> &t) { return sim.oldPipeline(t); });

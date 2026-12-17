@@ -7,6 +7,8 @@
 #include "backend.h"
 #include "dictionary.h"
 #include "keyboardview.h"
+#include "pairmodel.h"
+#include "typinglog.h"
 #include "personal.h"
 #include "swipe.h"
 
@@ -15,6 +17,7 @@
 #include <QJsonObject>
 #include <QRegularExpression>
 #include <random>
+#include <unordered_set>
 #include "textsink.h"
 #include "theme.h"
 #include "translator.h"
@@ -45,6 +48,8 @@ public:
         return known ? std::optional<QString>(text) : std::nullopt;
     }
     bool isPassword() const override { return secret; }
+    bool noAutocorrect = false;
+    bool wantsAutocorrection() const override { return !secret && !noAutocorrect; }
     QStringList combos;
     void sendCombo(const QString &key, int modifiers) override {
         combos << QString("%1+%2").arg(modifiers).arg(key);
@@ -502,6 +507,14 @@ private slots:
         }
     }
 
+    // The micro size (Dec 2026): a much smaller floating card, mainly
+    // for gliding. The keys are smaller, so glides are measured there too.
+    void glidesLandAtMicroSize() {
+        const double micro = glideAccuracy(QSizeF(420, 130), .3, 300);
+        qInfo("glide accuracy: micro %.1f%%", micro);
+        QVERIFY2(micro >= 85, qPrintable(QString::number(micro)));
+    }
+
     void resamplesEvenly() {
         const auto points = resamplePath({QPointF(0, 0), QPointF(100, 0)}, 5);
         QCOMPARE(points.size(), 5);
@@ -948,6 +961,224 @@ private slots:
         plain->backend.setLetterGeometry(grid());
         plain->type("hyprland "); // no positions: the old letters-only check
         QCOMPARE(plain->field.text, QString("hyprland "));
+    }
+
+    // ---- Word pairs and the earlier-word fix ----
+
+    void pairModelMixesDialogueAndBooks() {
+        pairmodel::PairModel m;
+        m.addNgramLine("i want|to,it");
+        m.addNgramLine("you want|to");
+        m.finishNgrams();
+        QVERIFY(m.hasDialogue());
+        QVERIFY(m.pairProb("want", "to") > m.pairProb("want", "it"));
+        QCOMPARE(m.pairProb("want", "zebra"), 0.f);
+        m.addBooksLine("# header");
+        m.addBooksLine("want|to:6000,more:2000");
+        QVERIFY(m.hasBooks());
+        // Books mix in: a word only the books know still gets some weight.
+        QVERIFY(m.pairProb("want", "more") > 0);
+        QVERIFY(m.pairProb("want", "to") > m.pairProb("want", "more"));
+        QCOMPARE(m.nextWordsFromBooks("want").front(), std::string("to"));
+        // Pairs the user typed count more the more often they come up.
+        const float generic = m.pairProb("want", "it");
+        QVERIFY(m.blendOne(generic, 8, 10) > generic);
+        QCOMPARE(m.blendOne(generic, 0, 0), generic);
+    }
+
+    void personalPairsCountAndForget() {
+        auto k = keyboard();
+        k->personal.notePair("tell", "you");
+        k->personal.notePair("tell", "you");
+        k->personal.notePair("tell", "me");
+        QCOMPARE(k->personal.pairStats("tell", "you"), std::make_pair(2, 3));
+        k->personal.forgetPair("tell", "you");
+        k->personal.forgetPair("tell", "me");
+        QCOMPARE(k->personal.pairStats("tell", "you"), std::make_pair(1, 1));
+        QCOMPARE(k->personal.pairStats("tell", "me").first, 0);
+    }
+
+    void predictsNextWordsFromBooks() {
+        auto k = keyboard();
+        k->backend.toggleShift();
+        k->type("the united ");
+        QVERIFY2(k->backend.suggestions().contains("states"), qPrintable(k->backend.suggestions().join(',')));
+    }
+
+    void nextWordFixesTheWordBefore() {
+        auto k = keyboard();
+        k->backend.setLetterGeometry(grid());
+        k->backend.toggleShift();
+        k->type("i ");
+        // The first tap of "yell" landed on Y's left edge, next to T: a real
+        // word, so Space leaves it; "you" after it shows "tell" was meant.
+        tap(*k, "yell", -17, {0});
+        k->backend.space();
+        QCOMPARE(k->field.text, QString("I yell "));
+        tap(*k, "you");
+        k->backend.space();
+        QCOMPARE(k->field.text, QString("I tell you "));
+        // Delete puts both words back, and keeps "yell" from now on.
+        k->backend.backspace();
+        QCOMPARE(k->field.text, QString("I yell you "));
+        QVERIFY(k->personal.isPersonal("yell"));
+    }
+
+    void earlierWordFixIsOnlyOfferedWhereAutocorrectIsOff() {
+        auto k = keyboard();
+        k->backend.setLetterGeometry(grid());
+        k->field.noAutocorrect = true;
+        k->type("i ");
+        tap(*k, "yell", -17, {0});
+        k->backend.space();
+        tap(*k, "you");
+        k->backend.space();
+        QCOMPARE(k->field.text, QString("I yell you "));
+        QVERIFY2(k->backend.suggestions().contains("tell you"), qPrintable(k->backend.suggestions().join(',')));
+    }
+
+    void earlierWordFixLeavesPersonalWordsAndPasswords() {
+        auto k = keyboard();
+        k->backend.setLetterGeometry(grid());
+        k->personal.addManual("yell");
+        k->type("i ");
+        tap(*k, "yell", -17, {0});
+        k->backend.space();
+        tap(*k, "you");
+        k->backend.space();
+        QCOMPARE(k->field.text, QString("I yell you "));
+        auto p = keyboard();
+        p->backend.setLetterGeometry(grid());
+        p->field.secret = true;
+        p->type("i ");
+        tap(*p, "yell", -17, {0});
+        p->backend.space();
+        tap(*p, "you");
+        p->backend.space();
+        QCOMPARE(p->field.text, QString("i yell you "));
+    }
+
+    // ---- The private typing log and the swipe export ----
+
+    void typingLogIsOffUntilTurnedOn() {
+        auto k = keyboard();
+        k->backend.setLetterGeometry(grid());
+        tap(*k, "hello");
+        k->backend.space();
+        tap(*k, "there");
+        k->backend.space();
+        QCOMPARE(k->backend.typingLogPath(), QString());
+        QVERIFY(!QFile::exists(home.filePath("typing_log_never.txt")));
+    }
+
+    void typingLogKeepsKeptWordsOnly() {
+        auto k = keyboard();
+        k->backend.setLetterGeometry(grid());
+        const QString log = home.filePath(QString("log-%1/typing_log.txt").arg(time));
+        k->backend.setTypingLogPath(log);
+        tap(*k, "hello");
+        k->backend.space();
+        tap(*k, "thx");      // deleted right away: never logged
+        k->backend.space();
+        k->backend.backspace();
+        k->backend.backspace();
+        k->backend.backspace();
+        k->backend.backspace();
+        tap(*k, "world");
+        k->backend.space();
+        tap(*k, "again");
+        k->backend.enter();
+        const auto lines = typinglog::lines(log.toStdString());
+        QCOMPARE(int(lines.size()), 2); // "world" waits for the next word
+        QVERIFY2(QString::fromStdString(lines[0]).startsWith("t\thello\t"), lines[0].c_str());
+        QVERIFY(QString::fromStdString(lines[1]).startsWith("t\tworld\t"));
+        // A secret field logs nothing.
+        k->field.secret = true;
+        k->type("hunter ");
+        k->type("two ");
+        QCOMPARE(int(typinglog::lines(log.toStdString()).size()), 2);
+    }
+
+    void typingLogSkipsFieldsThatAreNotPlainText() {
+        auto k = keyboard();
+        k->backend.setLetterGeometry(grid());
+        k->field.noAutocorrect = true; // an e-mail, URL, number or terminal field
+        const QString log = home.filePath(QString("log-%1/typing_log.txt").arg(time));
+        k->backend.setTypingLogPath(log);
+        for (int i = 0; i < 3; ++i) {
+            tap(*k, "hello");
+            k->backend.space();
+        }
+        QVERIFY(typinglog::lines(log.toStdString()).empty());
+    }
+
+    void typingLogKeepsGlidesAsKept() {
+        auto kb = keyboard();
+        QQuickWindow window;
+        window.resize(1200, 300);
+        auto *view = new KeyboardView;
+        view->setParentItem(window.contentItem());
+        view->setSize(QSizeF(1200, 300));
+        view->setBackend(&kb->backend);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        const QString log = home.filePath(QString("log-%1/typing_log.txt").arg(time));
+        kb->backend.setTypingLogPath(log);
+        kb->backend.setKeyboardSize("micro");
+        QHash<QChar, QPointF> at;
+        for (const auto &placed : view->keys())
+            if (placed.key.output.size() == 1 && placed.key.output[0].isLetter())
+                at.insert(placed.key.output[0].toLower(), placed.rect.center());
+        QPointingDevice *device = QTest::createTouchDevice();
+        auto glide = [&](const QString &word) {
+            QTest::touchEvent(&window, device).press(0, at.value(word[0]).toPoint());
+            for (int i = 1; i < word.size(); ++i)
+                for (int s = 1; s <= 8; ++s) {
+                    const QPointF a = at.value(word[i - 1]), b = at.value(word[i]);
+                    QTest::qWait(4);
+                    QTest::touchEvent(&window, device).move(0, (a + (b - a) * (s / 8.0)).toPoint());
+                }
+            QTest::touchEvent(&window, device).release(0, at.value(word.back()).toPoint());
+        };
+        glide("swipe");
+        glide("works");
+        kb->backend.deleteWord(); // "works" taken back: not logged
+        glide("great");
+        kb->backend.enter();
+        QCOMPARE(kb->field.text.toLower().simplified(), QString("swipe great"));
+        const auto lines = typinglog::lines(log.toStdString());
+        QCOMPARE(int(lines.size()), 2);
+        QVERIFY(QString::fromStdString(lines[0]).startsWith("s\tswipe\tmicro\ten\t"));
+        QVERIFY(QString::fromStdString(lines[1]).startsWith("s\tgreat\tmicro\ten\t"));
+        // Paths are thinned to at most 48 points.
+        QVERIFY(QString::fromStdString(lines[0]).section('\t', 4).split(' ').size() <= typinglog::MaxPathPoints);
+    }
+
+    void swipeExportKeepsOnlyDictionaryGlides() {
+        const std::vector<std::string> lines{
+            "t\thello\t0,0 1,0",                      // tapped: never exported
+            "s\tswipe\tdocked\ten\t0,0 1,1 2,0",
+            "s\tswipe\tdocked\ten\t0,0 1,1 2,0",     // the same line once
+            "s\tqwzx\tdocked\ten\t0,0 1,1",         // not a word
+            "s\taaron\tdocked\ten\t0,0 1,1",        // a name
+            "s\ta\tdocked\ten\t0,0 1,1",            // too short
+            "s\tworks\tmicro\ten\t0,0 oops",        // a broken path
+            "s\tgreat\tmicro\ten\t0.5,-0.25 3,1",
+        };
+        std::unordered_set<std::string> names;
+        for (const QString &n : dictionary->exportSkipNames())
+            names.insert(n.toStdString());
+        QVERIFY(names.count("aaron"));
+        const auto rows = typinglog::swipeExport(
+            lines, [&](const std::string &w) { return dictionary->isWord(QString::fromStdString(w)); }, names, 7);
+        QStringList got;
+        for (const auto &r : rows)
+            got << QString::fromStdString(r);
+        got.sort();
+        QCOMPARE(got, QStringList({"great\tmicro\ten\t0.5,-0.25 3,1", "swipe\tdocked\ten\t0,0 1,1 2,0"}));
+        const QString text = QString::fromStdString(typinglog::exportText(rows));
+        QVERIFY(text.startsWith("# KeyboardPOP swipe data export"));
+        QCOMPARE(text.count('\n'), 6 + 2);
     }
 
     void backspaceKeepsTapsInStep() {

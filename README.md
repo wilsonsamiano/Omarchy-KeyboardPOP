@@ -43,9 +43,26 @@ Setup > Language.
 - **Omarchy colors.** The keys, strip, and labels take their colors from the
   current Omarchy theme and change with it; `keyboardpop style classic` brings
   back the dark grey look.
-- **Floating.** Float the keyboard as a smaller card and drag it anywhere by
-  the handle on top; windows stay full size under it. It remembers where it
-  was. Dock it again from the same button.
+- **Three sizes.** Docked across the bottom; floating as a smaller card you
+  drag anywhere by the handle on top (windows stay full size under it, and
+  it remembers where it was); or micro, a much smaller floating card meant
+  mainly for gliding. The button beside the chevron steps through them.
+- **Word pairs.** Space, glides and the next-word strip weigh which word
+  usually comes after the one before ("tell you", "the united states"),
+  from KeyboardPOP's phrase model, pairs from books, and the pairs you type
+  most yourself.
+- **The word before gets fixed too.** When the next word makes a typo in the
+  word before clear ("I yell you"), both are fixed together ("I tell you").
+  Delete right after puts both back, and the word is kept from then on. In
+  fields where Space never corrects (e-mail, web addresses, numbers,
+  terminals) the fix is only offered in the strip.
+- **Private typing log (off by default).** `keyboardpop typing-log on` keeps
+  where your taps and glides land, word by word, in a file on this computer,
+  for tuning the keyboard to your hands. Password, PIN, e-mail, web address,
+  phone, number, name, date and terminal fields are never logged, and a word
+  you delete right away isn't either. `keyboardpop export-swipes <file>`
+  saves only your glided dictionary words (no names, numbers or sentences,
+  in shuffled order) to a file you can look over and share yourself.
 - **Two-thumb typing:** a second finger landing finishes the first finger's
   tap instead of being ignored.
 
@@ -231,10 +248,14 @@ can use alongside the password; it gives up after about five seconds.
 | `keyboardpop` / `keyboardpop toggle` | Show the keyboard, or hide it if it's showing |
 | `keyboardpop show` / `keyboardpop hide` | Show or hide it (`hide` starts it hidden if it isn't running) |
 | `keyboardpop quit` | Stop it |
-| `keyboardpop float` / `keyboardpop dock` | Float it as a card you drag by its handle, or dock it across the bottom (also the button beside the chevron) |
+| `keyboardpop float` / `keyboardpop micro` / `keyboardpop dock` | Float it as a card you drag by its handle, float it as a much smaller card for gliding, or dock it across the bottom (also the button beside the chevron) |
 | `keyboardpop style omarchy` / `keyboardpop style classic` | Take every color from the Omarchy theme (the default), or KeyboardPOP's dark grey look with the theme's accent |
 | `keyboardpop import <file>` | Merge a personal-dictionary backup from the Android app |
 | `keyboardpop export <file>` | Save the personal dictionary as a backup |
+| `keyboardpop typing-log on` / `off` / `clear` | Turn the private typing log on or off, or delete it; `keyboardpop typing-log` says whether it's on and how many words it holds |
+| `keyboardpop export-swipes <file>` | Save your glided words (dictionary words only, shuffled) to a file you can look over and share; nothing is sent anywhere |
+
+The typing log, when on, is `~/.local/state/keyboardpop/typing_log.txt`.
 
 The personal dictionary lives in `~/.local/share/keyboardpop/personal.json`,
 in the same format the Android app exports, so the two can share words.
@@ -257,7 +278,20 @@ Needs `qt6-base`, `qt6-declarative`, `qt6-wayland`, `layer-shell-qt`,
 ## Not yet
 
 From the Android app: clipboard history, one-handed mode, the number-row
-toggle, custom language packs, voice typing, and GIF search.
+toggle, custom language packs, voice typing, GIF search, and its settings
+screen and first-run setup (here the commands above do those jobs).
+
+## Data
+
+- Book word pairs come from the Google Books Ngram Viewer English 2-grams,
+  version 3 (2020), by Google, licensed under the Creative Commons
+  Attribution 3.0 Unported License
+  (https://creativecommons.org/licenses/by/3.0/). KeyboardPOP keeps only
+  pairs of words in its own dictionary, from books published since 1980,
+  and stores each word's most likely next words (`src/data/books_pairs.txt`).
+- The names list that keeps people's and places' names out of the swipe
+  export (`src/data/export_skip_names.txt`) is built from the 1990 US Census
+  name lists (public domain), checked against the SCOWL word list.
 
 ## License
 
