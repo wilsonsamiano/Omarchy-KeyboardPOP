@@ -14,6 +14,7 @@
 #include <QSettings>
 #include <QTextStream>
 #include <QUrl>
+#include <malloc.h>
 #include <unistd.h>
 
 #include <LayerShellQt/window.h>
@@ -215,6 +216,10 @@ int main(int argc, char *argv[]) {
         // exclusive zone come from the placement.
         placement.attach(window, layer);
     }
+
+    // Loading the word lists leaves tens of megabytes free inside the process.
+    // It runs all day, so give them back to the system.
+    malloc_trim(0);
 
     auto show = [&] {
         if (window->isVisible())

@@ -135,6 +135,26 @@ private slots:
     void predictsNextWords() {
         QVERIFY(dictionary->bigramNext("thank").contains("you"));
         QVERIFY(!dictionary->ngramNext({"a", "bit", "of", "a"}).isEmpty());
+        QVERIFY(dictionary->ngramNext({"zq", "zq", "zq", "zq"}).isEmpty());
+        QVERIFY(dictionary->ngramNext({}).isEmpty());
+    }
+
+    void findsEveryLineOfThePhraseModel() {
+        QFile file(QString(DATA_DIR) + "/ngram_model.txt");
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        int lines = 0;
+        while (!file.atEnd()) {
+            const QStringList parts = QString::fromUtf8(file.readLine()).trimmed().split('|');
+            if (parts.size() != 2 || parts.at(1).isEmpty())
+                continue;
+            const QStringList phrase = parts.at(0).split(' ');
+            if (phrase.size() < 3 || phrase.size() > 4)
+                continue;
+            if (dictionary->ngramNext(phrase) != parts.at(1).split(',', Qt::SkipEmptyParts))
+                QFAIL(qPrintable("wrong next words for: " + parts.at(0)));
+            ++lines;
+        }
+        QVERIFY(lines > 100000);
     }
 
     void suggestsKnownMixUps() {

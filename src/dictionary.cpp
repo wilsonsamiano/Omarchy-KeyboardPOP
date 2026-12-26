@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <climits>
 #include <cmath>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -80,6 +81,11 @@ float substitutionCost(QChar a, QChar b) {
     return dx * dx + dy * dy <= 2.f ? .6f : 1.f;
 }
 
+// The part before the bar of the phrase model line that starts there.
+std::string_view phraseAt(const QByteArray &text, quint32 start) {
+    return {text.constData() + start, size_t(text.indexOf('|', start) - start)};
+}
+
 } // namespace
 
 Dictionary::Dictionary(const QString &dataDirectory) : m_directory(dataDirectory) {
@@ -110,16 +116,19 @@ Dictionary::Dictionary(const QString &dataDirectory) : m_directory(dataDirectory
     // the likely next words in order.
     QFile ngrams(m_directory + "/ngram_model.txt");
     if (ngrams.open(QIODevice::ReadOnly)) {
-        const QList<QByteArray> lines = ngrams.readAll().split('\n');
-        m_ngrams.reserve(lines.size());
-        for (const QByteArray &line : lines) {
-            const int bar = line.indexOf('|');
-            if (bar <= 0)
-                continue;
-            const QStringList next = QString::fromUtf8(line.mid(bar + 1)).split(',', Qt::SkipEmptyParts);
-            if (!next.isEmpty())
-                m_ngrams.insert(QString::fromUtf8(line.left(bar)), next);
+        m_ngramText = ngrams.readAll();
+        m_ngramLines.reserve(m_ngramText.count('\n') + 1);
+        for (qsizetype start = 0; start < m_ngramText.size();) {
+            qsizetype end = m_ngramText.indexOf('\n', start);
+            if (end < 0)
+                end = m_ngramText.size();
+            if (QByteArrayView(m_ngramText).sliced(start, end - start).indexOf('|') > 0)
+                m_ngramLines << quint32(start);
+            start = end + 1;
         }
+        std::sort(m_ngramLines.begin(), m_ngramLines.end(), [this](quint32 a, quint32 b) {
+            return phraseAt(m_ngramText, a) < phraseAt(m_ngramText, b);
+        });
     }
 
     rebuildIndex();
@@ -543,17 +552,30 @@ QString Dictionary::bestSwipeMatch(const QString &traced, const QStringList &per
     return subBest;
 }
 
+QStringList Dictionary::ngramLookup(const QString &phrase) const {
+    const QByteArray key = phrase.toUtf8();
+    const std::string_view wanted(key.constData(), size_t(key.size()));
+    const auto it = std::lower_bound(m_ngramLines.begin(), m_ngramLines.end(), wanted,
+                                     [this](quint32 line, std::string_view value) {
+                                         return phraseAt(m_ngramText, line) < value;
+                                     });
+    if (it == m_ngramLines.end() || phraseAt(m_ngramText, *it) != wanted)
+        return {};
+    const qsizetype start = *it + key.size() + 1;
+    qsizetype end = m_ngramText.indexOf('\n', start);
+    if (end < 0)
+        end = m_ngramText.size();
+    return QString::fromUtf8(QByteArrayView(m_ngramText).sliced(start, end - start)).split(',', Qt::SkipEmptyParts);
+}
+
 QStringList Dictionary::ngramNext(const QStringList &words) const {
     if (words.size() >= 4) {
-        const auto it = m_ngrams.constFind(words.mid(words.size() - 4).join(' '));
-        if (it != m_ngrams.constEnd())
-            return *it;
+        const QStringList next = ngramLookup(words.mid(words.size() - 4).join(' '));
+        if (!next.isEmpty())
+            return next;
     }
-    if (words.size() >= 3) {
-        const auto it = m_ngrams.constFind(words.mid(words.size() - 3).join(' '));
-        if (it != m_ngrams.constEnd())
-            return *it;
-    }
+    if (words.size() >= 3)
+        return ngramLookup(words.mid(words.size() - 3).join(' '));
     return {};
 }
 
