@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <functional>
 
 namespace pairmodel {
 
@@ -41,6 +42,55 @@ std::vector<std::string> topOf(const Probs &probs, size_t keep) {
 
 } // namespace
 
+// The slot that holds the word, or the empty one where it belongs.
+size_t PairModel::Words::slotOf(std::string_view word) const {
+    const size_t mask = m_slots.size() - 1;
+    size_t slot = std::hash<std::string_view>{}(word) & mask;
+    while (m_slots[slot] != None && at(m_slots[slot]) != word)
+        slot = (slot + 1) & mask;
+    return slot;
+}
+
+uint32_t PairModel::Words::add(std::string_view word) {
+    const uint32_t count = uint32_t(m_starts.size() - 1);
+    if (size_t(count + 1) * 2 > m_slots.size()) {
+        m_slots.assign(std::max<size_t>(1024, m_slots.size() * 2), None);
+        for (uint32_t id = 0; id < count; ++id)
+            m_slots[slotOf(at(id))] = id;
+    }
+    const size_t slot = slotOf(word);
+    if (m_slots[slot] == None) {
+        m_text += word;
+        m_starts.push_back(uint32_t(m_text.size()));
+        m_slots[slot] = count;
+    }
+    return m_slots[slot];
+}
+
+uint32_t PairModel::Words::find(std::string_view word) const {
+    return m_slots.empty() ? None : m_slots[slotOf(word)];
+}
+
+void PairModel::Table::set(uint32_t prev, const std::vector<Next> &items) {
+    if (prev >= rows.size())
+        rows.resize(prev + 1);
+    rows[prev] = {uint32_t(next.size()), uint32_t(items.size())};
+    next.insert(next.end(), items.begin(), items.end());
+}
+
+const PairModel::Next *PairModel::Table::find(uint32_t prev, uint32_t word) const {
+    const Next *last = end(prev);
+    const Next *it = std::find_if(begin(prev), last, [word](const Next &n) { return n.word == word; });
+    return it == last ? nullptr : it;
+}
+
+Probs PairModel::probsOf(const Table &table, uint32_t prev) const {
+    Probs out;
+    for (const Next *n = table.begin(prev); n != table.end(prev); ++n)
+        out.emplace(m_words.at(n->word), n->p);
+    return out;
+}
+
 void PairModel::addNgramLine(const std::string &raw) {
     const std::string line = trimmed(raw);
     const size_t bar = line.find('|');
@@ -56,21 +106,20 @@ void PairModel::addNgramLine(const std::string &raw) {
 }
 
 void PairModel::finishNgrams() {
-    m_dialogue.clear();
-    m_dialogue.reserve(m_votes.size());
+    m_dialogue = {};
+    std::vector<Next> items;
     for (const auto &[prev, votes] : m_votes) {
         float total = 0;
         for (const auto &v : votes)
             total += float(v.second);
         if (total <= 0)
             continue;
-        Probs probs;
-        probs.reserve(votes.size());
+        items.clear();
         for (const auto &[word, v] : votes)
-            probs[word] = float(v) / total;
-        m_dialogue.emplace(prev, std::move(probs));
+            items.push_back({m_words.add(word), float(v) / total});
+        m_dialogue.set(m_words.add(prev), items);
     }
-    m_votes.clear();
+    m_votes = {};
 }
 
 void PairModel::addBooksLine(const std::string &raw) {
@@ -78,8 +127,7 @@ void PairModel::addBooksLine(const std::string &raw) {
     const size_t bar = line.find('|');
     if (line.empty() || line[0] == '#' || bar == std::string::npos || bar == 0)
         return;
-    Probs probs;
-    std::vector<std::string> order;
+    std::vector<Next> items; // already most likely first
     for (const std::string &item : split(line.substr(bar + 1), ',')) {
         const size_t colon = item.find(':');
         if (colon == std::string::npos || colon == 0)
@@ -88,60 +136,55 @@ void PairModel::addBooksLine(const std::string &raw) {
         const long p = std::strtol(item.c_str() + colon + 1, &end, 10);
         if (end == item.c_str() + colon + 1 || *end)
             continue;
-        const std::string word = item.substr(0, colon);
-        if (!probs.count(word))
-            order.push_back(word);
-        probs[word] = float(p) / 10000.f;
+        const uint32_t word = m_words.add(std::string_view(item).substr(0, colon));
+        const float value = float(p) / 10000.f;
+        const auto seen = std::find_if(items.begin(), items.end(), [word](const Next &n) { return n.word == word; });
+        if (seen == items.end())
+            items.push_back({word, value});
+        else
+            seen->p = value;
     }
-    if (probs.empty())
-        return;
-    const std::string prev = line.substr(0, bar);
-    m_books[prev] = std::move(probs);
-    m_booksTop[prev] = std::move(order); // already most likely first
+    if (!items.empty())
+        m_books.set(m_words.add(std::string_view(line).substr(0, bar)), items);
 }
 
 void PairModel::clear() {
-    m_votes.clear();
-    m_dialogue.clear();
-    m_books.clear();
-    m_booksTop.clear();
+    m_votes = {};
+    m_words = {};
+    m_dialogue = {};
+    m_books = {};
 }
 
 Probs PairModel::nextProb(const std::string &prev) const {
-    const auto d = m_dialogue.find(prev);
-    const auto b = m_books.find(prev);
-    if (b == m_books.end() || booksWeight <= 0)
-        return d == m_dialogue.end() ? Probs() : d->second;
-    if (d == m_dialogue.end())
-        return b->second;
-    Probs mixed;
-    mixed.reserve(d->second.size() + b->second.size());
-    for (const auto &[w, p] : d->second)
-        mixed[w] = (1 - booksWeight) * p;
-    for (const auto &[w, p] : b->second)
+    const uint32_t id = m_words.find(prev);
+    if (id == Words::None)
+        return {};
+    if (!m_books.has(id) || booksWeight <= 0)
+        return probsOf(m_dialogue, id);
+    if (!m_dialogue.has(id))
+        return probsOf(m_books, id);
+    Probs mixed = probsOf(m_dialogue, id);
+    for (auto &item : mixed)
+        item.second *= 1 - booksWeight;
+    for (const auto &[w, p] : probsOf(m_books, id))
         mixed[w] += booksWeight * p;
     return mixed;
 }
 
 float PairModel::pairProb(const std::string &prev, const std::string &next) const {
-    const auto d = m_dialogue.find(prev);
-    float dp = 0;
-    if (d != m_dialogue.end()) {
-        const auto it = d->second.find(next);
-        if (it != d->second.end())
-            dp = it->second;
-    }
+    const uint32_t id = m_words.find(prev), word = m_words.find(next);
+    if (id == Words::None || word == Words::None)
+        return 0;
+    const Next *d = m_dialogue.find(id, word);
+    const float dp = d ? d->p : 0;
     if (booksWeight <= 0)
-        return dp;
-    const auto b = m_books.find(prev);
-    if (b == m_books.end())
         return dp;
     // As SafePop does: a next word the books don't list keeps its
     // dialogue probability as it is.
-    const auto it = b->second.find(next);
-    if (it == b->second.end())
+    const Next *b = m_books.find(id, word);
+    if (!b)
         return dp;
-    return d == m_dialogue.end() ? it->second : (1 - booksWeight) * dp + booksWeight * it->second;
+    return m_dialogue.has(id) ? (1 - booksWeight) * dp + booksWeight * b->p : b->p;
 }
 
 Probs PairModel::blendPairs(const Probs &generic, const std::unordered_map<std::string, int> &personal) const {
@@ -172,10 +215,12 @@ std::vector<std::string> PairModel::nextWordsMixed(const std::string &prev, size
 }
 
 std::vector<std::string> PairModel::nextWordsFromBooks(const std::string &prev, size_t keep) const {
-    const auto it = m_booksTop.find(prev);
-    if (it == m_booksTop.end())
-        return {};
-    return std::vector<std::string>(it->second.begin(), it->second.begin() + long(std::min(keep, it->second.size())));
+    std::vector<std::string> out;
+    const uint32_t id = m_words.find(prev);
+    if (id != Words::None)
+        for (const Next *n = m_books.begin(id); n != m_books.end(id) && out.size() < keep; ++n)
+            out.emplace_back(m_words.at(n->word));
+    return out;
 }
 
 } // namespace pairmodel

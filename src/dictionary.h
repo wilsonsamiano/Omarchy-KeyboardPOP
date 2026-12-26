@@ -2,7 +2,9 @@
 
 #include <optional>
 
+#include <QByteArray>
 #include <QHash>
+#include <QList>
 #include <QSet>
 #include <QString>
 #include <QStringList>
@@ -96,9 +98,16 @@ private:
     QString m_language = "en";
     QHash<QString, QStringList> m_lists; // language -> words by frequency
     QHash<QString, QString> m_contractions, m_rankCasing, m_brandCasing;
-    QHash<QString, QStringList> m_bigrams, m_trigrams, m_ngrams;
+    QHash<QString, QStringList> m_bigrams, m_trigrams;
     QHash<QString, QSet<QString>> m_confusables;
     pairmodel::PairModel m_pairs;
+
+    // The phrase model stays as its file text, with the start of every line
+    // sorted by phrase. As a hash of strings its 131,000 lines took ten times
+    // the memory, in a program that is always running.
+    QStringList ngramLookup(const QString &phrase) const;
+    QByteArray m_ngramText;
+    QList<quint32> m_ngramLines;
 
     // Index of the active list plus brand names.
     QSet<QString> m_wordSet;
