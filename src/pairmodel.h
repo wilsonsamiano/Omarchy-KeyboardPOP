@@ -1,6 +1,8 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -55,13 +57,49 @@ public:
     // The words that most often follow prev in books.
     std::vector<std::string> nextWordsFromBooks(const std::string &prev, size_t keep = 8) const;
 
-    bool hasDialogue() const { return !m_dialogue.empty(); }
-    bool hasBooks() const { return !m_books.empty(); }
+    bool hasDialogue() const { return !m_dialogue.next.empty(); }
+    bool hasBooks() const { return !m_books.next.empty(); }
 
 private:
+    // Every word is kept once and known by its number. As maps of maps of
+    // strings the pairs took 35 MB, in a program that is always running.
+    class Words {
+    public:
+        static constexpr uint32_t None = UINT32_MAX;
+        uint32_t add(std::string_view word);
+        uint32_t find(std::string_view word) const;
+        std::string_view at(uint32_t id) const {
+            return std::string_view(m_text).substr(m_starts[id], m_starts[id + 1] - m_starts[id]);
+        }
+
+    private:
+        size_t slotOf(std::string_view word) const;
+        std::string m_text;
+        std::vector<uint32_t> m_starts{0};
+        std::vector<uint32_t> m_slots; // hash table of word numbers
+    };
+    struct Next {
+        uint32_t word;
+        float p;
+    };
+    // For each word, a run of next words.
+    struct Table {
+        struct Row {
+            uint32_t first = 0, count = 0;
+        };
+        std::vector<Row> rows; // by word number
+        std::vector<Next> next;
+        void set(uint32_t prev, const std::vector<Next> &items);
+        const Next *begin(uint32_t prev) const { return next.data() + (prev < rows.size() ? rows[prev].first : 0); }
+        const Next *end(uint32_t prev) const { return begin(prev) + (prev < rows.size() ? rows[prev].count : 0); }
+        const Next *find(uint32_t prev, uint32_t word) const;
+        bool has(uint32_t prev) const { return begin(prev) != end(prev); }
+    };
+    Probs probsOf(const Table &table, uint32_t prev) const;
+
     std::unordered_map<std::string, std::unordered_map<std::string, int>> m_votes;
-    std::unordered_map<std::string, Probs> m_dialogue, m_books;
-    std::unordered_map<std::string, std::vector<std::string>> m_booksTop;
+    Words m_words;
+    Table m_dialogue, m_books; // the book rows are most likely first
 };
 
 } // namespace pairmodel
