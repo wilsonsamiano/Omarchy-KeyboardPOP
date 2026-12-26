@@ -89,6 +89,11 @@ void KeyboardView::setBackend(Backend *backend) {
             update();
         });
         connect(m_backend, &Backend::modifiersChanged, this, [this] { update(); });
+        // Each field opens on the page that suits it: the number pad for
+        // passwords, PINs, and numbers, letters otherwise.
+        connect(m_backend, &Backend::fieldOpened, this, [this] {
+            setMode(m_backend->wantsNumbers() ? Mode::Numpad : Mode::Letters);
+        });
     }
     rebuild();
     publishLetterGeometry();
@@ -617,7 +622,10 @@ void KeyboardView::release(QPointF point, bool cancelled) {
         }
         return;
     }
-    fireKey(pressed, deleteRepeated, downPoint);
+    // A tap that starts on a letter types that letter, even when the finger
+    // rolls onto a neighbour as it lifts: where it lands is what was aimed.
+    const bool letterTap = isLetterKey(downIndex) && isLetterKey(pressed);
+    fireKey(letterTap ? downIndex : pressed, deleteRepeated, downPoint);
 }
 
 void KeyboardView::fireKey(int index, bool deleteRepeated, std::optional<QPointF> tap) {

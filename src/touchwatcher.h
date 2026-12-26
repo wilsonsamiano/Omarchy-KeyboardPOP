@@ -56,8 +56,13 @@ signals:
     // A finger on the touchscreen moved (see fingerPosition).
     void fingerMoved();
     // A finger went down and came up quickly without sliding: a tap, not a
-    // scroll, swipe, or long press.
-    void tapped();
+    // scroll, swipe, or long press. `where` is where it landed, as a
+    // fraction of the panel (like fingerPosition).
+    void tapped(QPointF where);
+    // Where a finger that just went down landed, as a fraction of the panel
+    // (like fingerPosition). Comes right after touched(), once the
+    // touchscreen has reported the position.
+    void landed(QPointF where);
     // A finger went down on a touchpad.
     void touchpadTouched();
     // A hardware keyboard (USB or Bluetooth, like a type cover) appeared.

@@ -126,10 +126,12 @@ std::optional<QString> Backend::before() const {
     const auto text = m_sink->textBeforeCursor();
     if (!text || m_sent.isEmpty() || now() - m_lastSendAt >= 500 || text->endsWith(m_sent))
         return text;
-    for (int keep = m_sent.size() - 1; keep >= 0; --keep)
+    // Down to nothing of it having landed. (An empty field can come as a null
+    // string, which endsWith() says doesn't end with anything.)
+    for (int keep = m_sent.size() - 1; keep > 0; --keep)
         if (text->endsWith(m_sent.left(keep)))
             return *text + m_sent.mid(keep);
-    return text;
+    return *text + m_sent;
 }
 
 void Backend::noteSent(const QString &text) {
@@ -170,6 +172,11 @@ void Backend::reset() {
         setShift(false, false);
     updateAutoShift();
     refresh();
+    emit fieldOpened();
+}
+
+bool Backend::wantsNumbers() const {
+    return m_sink && m_sink->wantsNumbers();
 }
 
 void Backend::contextChanged() {

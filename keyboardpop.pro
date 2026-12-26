@@ -16,6 +16,7 @@ HEADERS += \
     src/placement.h \
     src/swipe.h \
     src/tapgate.h \
+    src/tapfilter.h \
     src/pairmodel.h \
     src/typinglog.h \
     src/tapdecoder.h \
@@ -39,6 +40,7 @@ SOURCES += \
     src/pairmodel.cpp \
     src/typinglog.cpp \
     src/tapdecoder.cpp \
+    src/tapfilter.cpp \
     src/theme.cpp \
     src/touchwatcher.cpp \
     src/translator.cpp \

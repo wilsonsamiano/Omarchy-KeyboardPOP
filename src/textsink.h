@@ -28,6 +28,9 @@ public:
     // cursor moved somewhere this keyboard can't see).
     virtual std::optional<QString> textBeforeCursor() const = 0;
     virtual bool isPassword() const { return false; }
+    // Passwords, PINs, and number fields: the keyboard opens on its number
+    // pad for these, since PINs and numbers are what goes in them here.
+    virtual bool wantsNumbers() const { return isPassword(); }
     // False in e-mail, URL, and number fields.
     virtual bool wantsAutoCapitalization() const { return true; }
     // False in password, e-mail, URL, number, and terminal fields: Space

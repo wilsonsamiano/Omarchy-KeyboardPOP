@@ -29,6 +29,7 @@
 #include "keyboardview.h"
 #include "personal.h"
 #include "placement.h"
+#include "tapfilter.h"
 #include "tapgate.h"
 #include "theme.h"
 #include "touchwatcher.h"
@@ -388,18 +389,29 @@ int main(int argc, char *argv[]) {
         if (!visible)
             hiddenAt.start();
     });
+    // On Hyprland, the panel (the charms, a menu) the last finger landed on,
+    // read when it lands, since the tap may close the panel. A panel opening
+    // or closing moves the focus, and a terminal or browser then reports a
+    // field nobody tapped. FocusWatcher covers this on Wayfire.
+    TapFilter::Landing landing;
+    QObject::connect(&touch, &TouchWatcher::landed, [&](QPointF where) {
+        landing = focus.connected() ? TapFilter::Landing() : TapFilter::landingAt(where, Placement::screenTransform());
+        if (debug && !landing.panel.isEmpty())
+            qInfo("keyboardpop: touch landed on %s", qPrintable(landing.panel));
+    });
     QObject::connect(&input, &WaylandInput::fieldActivated, [&] {
         touch.rescanIfNeeded();
         if (debug)
             qInfo("keyboardpop: field focused, touchscreen %s", touch.available() ? "watched" : "not readable");
-        if (gate.fieldFocused(clock.elapsed()) && !input.isTerminal())
+        const bool answered = gate.fieldFocused(clock.elapsed());
+        if (answered && !input.isTerminal() && landing.panel.isEmpty())
             settle.start(SettleMs);
         else if (!touch.available())
             popUp("field focused");
     });
     QObject::connect(&input, &WaylandInput::contextChanged, [&] {
         // A terminal's messages follow its output, not taps on it.
-        if (input.fieldActive() && !input.isTerminal() && gate.fieldSignal(clock.elapsed()))
+        if (input.fieldActive() && !input.isTerminal() && gate.fieldSignal(clock.elapsed()) && landing.panel.isEmpty())
             settle.start(gate.answeredPress() || !focus.connected() ? SettleMs : UnsureMs);
     });
     QObject::connect(&input, &WaylandInput::fieldDeactivated, [&] {
@@ -420,7 +432,7 @@ int main(int argc, char *argv[]) {
         gate.touchDown();
         settle.stop();
     });
-    QObject::connect(&touch, &TouchWatcher::tapped, [&] {
+    QObject::connect(&touch, &TouchWatcher::tapped, [&](QPointF where) {
         if (debug)
             qInfo("keyboardpop: tap, field focused: %d", input.fieldActive());
         const bool onField = gate.tapped(clock.elapsed());
@@ -428,9 +440,12 @@ int main(int argc, char *argv[]) {
             return;
         // Terminals are a text field all over and don't answer taps, so
         // there it goes by where the tap was.
-        if (input.isTerminal())
-            focus.connected() ? focus.checkTap(placement.toScreen(touch.lastPosition())) : settle.start(SettleMs);
-        else if (onField)
+        if (input.isTerminal()) {
+            if (focus.connected())
+                focus.checkTap(placement.toScreen(touch.lastPosition()));
+            else if (TapFilter::tapReachesFocusedWindow(where, Placement::screenTransform()))
+                settle.start(SettleMs);
+        } else if (onField && landing.panel.isEmpty())
             settle.start(SettleMs);
     });
     // A touchpad touched or a keyboard attached means the hardware keyboard

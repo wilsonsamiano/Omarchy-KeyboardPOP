@@ -43,6 +43,7 @@ public:
     void sendCombo(const QString &key, int modifiers) override;
     std::optional<QString> textBeforeCursor() const override;
     bool isPassword() const override;
+    bool wantsNumbers() const override;
     bool wantsAutoCapitalization() const override;
     bool wantsAutocorrection() const override;
     bool wantsLearning() const override;

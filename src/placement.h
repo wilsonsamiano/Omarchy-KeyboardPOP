@@ -52,6 +52,8 @@ public:
 
     // A point on the touch panel (fractions) to screen pixels, as rotated.
     QPointF toScreen(const QPointF &panel) const;
+    // The screen's rotation (quarter turns, 0-3), from autorotate.
+    static int screenTransform();
 
 signals:
     void floatingChanged();
@@ -59,8 +61,6 @@ signals:
 private:
     void apply();
     void followFinger();
-    // The screen's rotation (quarter turns, 0-3), from autorotate.
-    static int screenTransform();
     void clamp();
     QSize screenSize() const;
 
