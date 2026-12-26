@@ -1,6 +1,7 @@
 // KeyboardPOP — a touch keyboard for Omarchy with key popups and swipe typing.
 
 #include <QCoreApplication>
+#include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QGuiApplication>
@@ -15,7 +16,9 @@
 #include <QTextStream>
 #include <QTimer>
 #include <QUrl>
+#include <random>
 #include <unistd.h>
+#include <unordered_set>
 
 #include <LayerShellQt/window.h>
 
@@ -29,6 +32,7 @@
 #include "theme.h"
 #include "touchwatcher.h"
 #include "translator.h"
+#include "typinglog.h"
 #include "waylandinput.h"
 
 namespace {
@@ -42,10 +46,64 @@ const char *Usage =
     "  hide     Hide the keyboard\n"
     "  quit     Stop the running keyboard\n"
     "  float    Float the keyboard as a card you can drag around\n"
+    "  micro    Float it as a much smaller card, mainly for gliding\n"
     "  dock     Dock the keyboard across the bottom of the screen\n"
     "  style omarchy|classic  Colors from the Omarchy theme (default), or KeyboardPOP's dark grey\n"
     "  import <file>  Merge a SafePop/PressPop personal dictionary backup\n"
-    "  export <file>  Save the personal dictionary as a backup\n";
+    "  export <file>  Save the personal dictionary as a backup\n"
+    "  typing-log on|off|clear  Keep a private log of how you type on this computer (off\n"
+    "           by default); with nothing after it, says whether it is on\n"
+    "  export-swipes <file>  Save your glided words (dictionary words only, shuffled) to\n"
+    "           a file you can look over and share; nothing is sent anywhere\n";
+
+// ~/.local/state/keyboardpop/typing_log.txt
+QString typingLogPath() {
+    const QString state = qEnvironmentVariable("XDG_STATE_HOME");
+    return (state.isEmpty() ? QDir::homePath() + "/.local/state" : state) + "/keyboardpop/typing_log.txt";
+}
+
+// `typing-log` (status) and `typing-log clear`, and `export-swipes`: they
+// only read or remove the log, so they don't need the keyboard running.
+int typingLogCommand(const QString &command, const QString &argument) {
+    QTextStream out(stdout), err(stderr);
+    const QString path = typingLogPath();
+    if (command == "typing-log") {
+        if (argument == "clear") {
+            QFile::remove(path);
+            out << "The typing log is cleared.\n";
+            return 0;
+        }
+        const auto [tapped, glided] = typinglog::counts(typinglog::lines(path.toStdString()));
+        const bool on = QSettings().value("typingLog", false).toBool();
+        out << "The typing log is " << (on ? "on" : "off") << ". It holds " << tapped << " tapped and " << glided
+            << " glided words, in " << path << " on this computer.\n";
+        return 0;
+    }
+    if (argument.isEmpty()) {
+        err << "keyboardpop export-swipes: a file is needed\n";
+        return 1;
+    }
+    Dictionary dictionary;
+    std::unordered_set<std::string> skip;
+    for (const QString &name : dictionary.exportSkipNames())
+        skip.insert(name.toStdString());
+    const auto rows = typinglog::swipeExport(
+        typinglog::lines(path.toStdString()),
+        [&](const std::string &w) {
+            const QString word = QString::fromStdString(w);
+            return dictionary.isWord(word) && dictionary.specialCasing(word).isEmpty();
+        },
+        skip, std::random_device{}());
+    QFile file(argument);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Text)
+        || file.write(QByteArray::fromStdString(typinglog::exportText(rows))) < 0) {
+        err << "keyboardpop export-swipes: can't write " << argument << "\n";
+        return 1;
+    }
+    out << "Saved " << rows.size() << " glided words to " << argument
+        << ". Look it over before you share it; nothing was sent anywhere.\n";
+    return 0;
+}
 
 QString socketName() {
     return QStringLiteral("keyboardpop-%1").arg(getuid());
@@ -85,7 +143,7 @@ int main(int argc, char *argv[]) {
     // `physical-key` is sent by the Hyprland config when a key is pressed
     // while the keyboard shows, so a hardware keyboard puts it away.
     const QStringList commands{"toggle", "show", "hide", "quit", "import", "export", "physical-key",
-                               "float", "dock", "style"};
+                               "float", "micro", "dock", "style", "typing-log", "export-swipes"};
     if (command == "--help" || command == "-h" || !commands.contains(command)) {
         QTextStream(command.startsWith("-h") || command == "--help" ? stdout : stderr) << Usage;
         return commands.contains(command) || command.startsWith("-h") || command == "--help" ? 0 : 1;
@@ -118,6 +176,15 @@ int main(int argc, char *argv[]) {
     if (command == "import" || command == "export")
         return dictionaryCommand(command, argc > 2 ? QString::fromLocal8Bit(argv[2]) : QString());
     const QString argument = argc > 2 ? QString::fromLocal8Bit(argv[2]) : QString();
+    if (command == "export-swipes" || (command == "typing-log" && (argument.isEmpty() || argument == "clear")))
+        return typingLogCommand(command, argument);
+    if (command == "typing-log" && argument != "on" && argument != "off") {
+        QTextStream(stderr) << "keyboardpop typing-log: on, off or clear\n";
+        return 1;
+    }
+    // Saved here too, so it holds even before the keyboard first starts.
+    if (command == "typing-log")
+        QSettings().setValue("typingLog", argument == "on");
     if (command == "style" && argument != "omarchy" && argument != "classic") {
         QTextStream(stderr) << "keyboardpop style: omarchy or classic\n";
         return 1;
@@ -160,6 +227,11 @@ int main(int argc, char *argv[]) {
     QObject::connect(&theme, &Theme::changed, [&] { settings.setValue("style", theme.style()); });
     Placement placement(settings);
     backend.setLanguage(settings.value("language", "en").toString());
+    // Off unless the user turned it on (typing-log on).
+    if (settings.value("typingLog", false).toBool())
+        backend.setTypingLogPath(typingLogPath());
+    backend.setKeyboardSize(placement.size());
+    QObject::connect(&placement, &Placement::floatingChanged, [&] { backend.setKeyboardSize(placement.size()); });
     // Where this user's fingers land on each key, learned as they type.
     backend.setTouchModelState(settings.value("touchModel").toString());
     auto saveTouchModel = [&] { settings.setValue("touchModel", backend.touchModelState()); };
@@ -254,9 +326,15 @@ int main(int argc, char *argv[]) {
         else if (c == "physical-key")
             physicalKey();
         else if (c == "float")
-            placement.setFloating(true);
+            placement.setSize("floating");
+        else if (c == "micro")
+            placement.setSize("micro");
         else if (c == "dock")
-            placement.setFloating(false);
+            placement.setSize("docked");
+        else if (c == "typing-log on" || c == "typing-log off") {
+            settings.setValue("typingLog", c.endsWith("on"));
+            backend.setTypingLogPath(c.endsWith("on") ? typingLogPath() : QString());
+        }
         else if (c.startsWith("style "))
             theme.setStyle(c.mid(6));
     };
@@ -309,13 +387,14 @@ int main(int argc, char *argv[]) {
         touch.rescanIfNeeded();
         if (debug)
             qInfo("keyboardpop: field focused, touchscreen %s", touch.available() ? "watched" : "not readable");
-        if (gate.fieldFocused(clock.elapsed()))
+        if (gate.fieldFocused(clock.elapsed()) && !input.isTerminal())
             settle.start(SettleMs);
         else if (!touch.available())
             popUp("field focused");
     });
     QObject::connect(&input, &WaylandInput::contextChanged, [&] {
-        if (input.fieldActive() && gate.fieldSignal(clock.elapsed()))
+        // A terminal's messages follow its output, not taps on it.
+        if (input.fieldActive() && !input.isTerminal() && gate.fieldSignal(clock.elapsed()))
             settle.start(gate.answeredPress() || !focus.connected() ? SettleMs : UnsureMs);
     });
     QObject::connect(&input, &WaylandInput::fieldDeactivated, [&] {
@@ -342,11 +421,12 @@ int main(int argc, char *argv[]) {
         const bool onField = gate.tapped(clock.elapsed());
         if (!input.fieldActive())
             return;
-        if (onField)
-            settle.start(SettleMs);
-        // Terminals are a text field all over and don't answer taps.
-        else if (input.isTerminal())
+        // Terminals are a text field all over and don't answer taps, so
+        // there it goes by where the tap was.
+        if (input.isTerminal())
             focus.connected() ? focus.checkTap(placement.toScreen(touch.lastPosition())) : settle.start(SettleMs);
+        else if (onField)
+            settle.start(SettleMs);
     });
     // A touchpad touched or a keyboard attached means the hardware keyboard
     // is being used.

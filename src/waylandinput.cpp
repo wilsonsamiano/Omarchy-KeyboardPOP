@@ -16,7 +16,7 @@ namespace {
 // text-input-unstable-v3 content purposes and hints, which input-method-v2
 // passes through unchanged.
 enum : uint32_t {
-    PurposeDigits = 2, PurposeNumber = 3, PurposePhone = 4, PurposeUrl = 5, PurposeEmail = 6,
+    PurposeNormal = 0, PurposeAlpha = 1, PurposeDigits = 2, PurposeNumber = 3, PurposePhone = 4, PurposeUrl = 5, PurposeEmail = 6,
     PurposePassword = 8, PurposePin = 9, PurposeTerminal = 13,
     HintLowercase = 0x8, HintHiddenText = 0x40, HintSensitiveData = 0x80,
 };
@@ -143,6 +143,7 @@ void WaylandInput::imActivate(void *data, zwp_input_method_v2 *) {
     // Activation resets everything the compositor said about the old field.
     self->m_pendingState = State{};
     self->m_pendingState.active = true;
+    self->m_activated = true;
 }
 
 void WaylandInput::imDeactivate(void *data, zwp_input_method_v2 *) {
@@ -178,7 +179,11 @@ void WaylandInput::imDone(void *data, zwp_input_method_v2 *) {
     self->m_state = next;
     self->m_pendingState.surroundingKnown = false;
     self->m_active = next.active;
-    if (self->m_active && !wasActive) {
+    // Going from one window's field to another's, a compositor may activate
+    // the new one without deactivating the old.
+    const bool newField = self->m_active && (!wasActive || self->m_activated);
+    self->m_activated = false;
+    if (newField) {
         self->m_shadow.clear();
         self->m_shadowKnown = true;
         emit self->fieldActivated();
@@ -241,6 +246,14 @@ bool WaylandInput::wantsAutocorrection() const {
     default:
         return !isPassword();
     }
+}
+
+bool WaylandInput::wantsLearning() const {
+    // Only fields that say what they are: typing into whatever window has
+    // focus (another input method running) could be anything.
+    if (!committingThroughInputMethod())
+        return false;
+    return (m_state.purpose == PurposeNormal || m_state.purpose == PurposeAlpha) && !isPassword();
 }
 
 void WaylandInput::resetContext() {

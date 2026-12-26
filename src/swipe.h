@@ -5,6 +5,8 @@
 #include <QStringList>
 #include <QVector>
 
+#include "pairmodel.h"
+
 class Dictionary;
 
 // One glide across the letters, in item coordinates.
@@ -16,6 +18,9 @@ struct SwipeTrace {
     QString previousWord;
     QStringList contextWords;         // predicted next words, best first
     QStringList personalWords;
+    // P(word | the word before), 0..1 (Dec 2026, from SafePop: word pairs
+    // from dialogue, books and this user's own typing).
+    pairmodel::Probs nextProb;
 };
 
 // The words a glide most likely spells, best first (the same decoder as

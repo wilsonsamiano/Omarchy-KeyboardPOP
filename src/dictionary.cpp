@@ -119,8 +119,18 @@ Dictionary::Dictionary(const QString &dataDirectory) : m_directory(dataDirectory
             const QStringList next = QString::fromUtf8(line.mid(bar + 1)).split(',', Qt::SkipEmptyParts);
             if (!next.isEmpty())
                 m_ngrams.insert(QString::fromUtf8(line.left(bar)), next);
+            m_pairs.addNgramLine(line.toStdString());
         }
+        m_pairs.finishNgrams();
     }
+
+    // Book word pairs (Google Books Ngram Viewer English 2-grams v3,
+    // CC BY 3.0; credit in the README). Without the file the dialogue
+    // pairs carry on alone.
+    QFile books(m_directory + "/books_pairs.txt");
+    if (books.open(QIODevice::ReadOnly))
+        for (const QByteArray &line : books.readAll().split('\n'))
+            m_pairs.addBooksLine(line.toStdString());
 
     rebuildIndex();
 }
@@ -180,6 +190,16 @@ void Dictionary::rebuildIndex() {
 
 bool Dictionary::isWord(const QString &word) const {
     return m_wordSet.contains(word.toLower());
+}
+
+QStringList Dictionary::exportSkipNames() const {
+    QStringList out;
+    for (const QString &line : readLines(m_directory + "/export_skip_names.txt")) {
+        const QString name = line.trimmed().toLower();
+        if (!name.isEmpty() && !name.startsWith('#'))
+            out << name;
+    }
+    return out;
 }
 
 int Dictionary::rankOf(const QString &lowerWord) const {

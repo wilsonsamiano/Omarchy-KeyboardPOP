@@ -2,10 +2,14 @@
 
 #include <QElapsedTimer>
 #include <QObject>
+#include <QPointF>
+#include <QVector>
 #include <QStringList>
 #include <functional>
 #include <optional>
 
+#include "pairmodel.h"
+#include "typinglog.h"
 #include "tapdecoder.h"
 #include "textsink.h"
 
@@ -59,9 +63,22 @@ public:
     void noteTap(double x, double y);
     // Letter key centres and sizes, from the keyboard view's layout.
     void setLetterGeometry(const tapdecoder::Geometry &geometry);
+
+    // The private typing log (off unless a path is set; see typinglog.h).
+    void setTypingLogPath(const QString &path);
+    QString typingLogPath() const { return m_typingLogPath; }
+    // "docked", "floating" or "micro", written with each glide in the log.
+    void setKeyboardSize(const QString &size) { m_keyboardSize = size; }
+    // The glide's touch points, in the same coordinates as the letter
+    // geometry, just before swipeWord; logged with the word that is kept.
+    void noteSwipePath(const QVector<QPointF> &points);
     // What the keyboard has learned about where this user's fingers land,
     // as text for the settings file.
     QString touchModelState() const;
+    // How likely each word is right after `previous`: the dialogue and
+    // book pairs mixed with this user's own pairs. English only; empty
+    // otherwise. Used by the tap and swipe checks.
+    pairmodel::Probs pairProbFor(const QString &previous) const;
     void setTouchModelState(const QString &state);
 
     Q_INVOKABLE void typeCharacter(const QString &text);
@@ -101,6 +118,15 @@ private:
     bool sendLatched(const QString &key);
     int m_modifiers = 0;
     struct Correction { QString original, replacement; };
+    // The last word Space left exactly as tapped, with where each letter
+    // landed, kept until the NEXT Space so it can be checked again once
+    // the word after it is known ("I yell you" -> "I tell you").
+    struct SpaceWord {
+        QString typed;
+        std::vector<tapdecoder::Tap> taps;
+        tapdecoder::Geometry geometry;
+        QStringList before;
+    };
 
     std::optional<QString> before() const;
     void commit(const QString &text);
@@ -112,6 +138,12 @@ private:
     QString confidentFix(const QString &word) const;
     QString casedAutoFix(const QString &word, const QString &fix) const;
     bool tapDecode(const QString &word, tapdecoder::Result &result);
+    std::unordered_map<std::string, int> tapContext(const QStringList &wordsBefore) const;
+    std::vector<std::string> personalLower() const;
+    void ensureDecoderWords();
+    bool fixEarlierWord(const SpaceWord &earlier, const QString &next);
+    void swapCommittedWord(const QString &oldWord, const QString &newWord);
+    void undoCommittedSwap(const Correction &corrected);
     void learnTouches(const QString &word);
     void recordCommittedWord(const QString &word);
     void learnWord(const QString &word);
@@ -155,6 +187,24 @@ private:
     std::optional<Correction> m_pending;        // suggested, not applied
     std::optional<Correction> m_lastCorrected;  // applied; Delete undoes it
     std::optional<Correction> m_swipeAlternative;
+    std::optional<SpaceWord> m_spaceWord;
+
+    // The last word for the typing log, held until the next word shows it
+    // was kept: a word deleted right away is never logged, and a word
+    // swapped (the glide's runner-up, the earlier-word fix) is logged as
+    // the word that stayed.
+    struct HeldLog {
+        bool swiped = false;
+        QString word;
+        std::vector<typinglog::P> points;
+    };
+    bool typingLogOn() const;
+    void holdForLog(bool swiped, const QString &word, std::vector<typinglog::P> points);
+    void flushHeldLog();
+    QString m_typingLogPath;
+    QString m_keyboardSize = QStringLiteral("docked");
+    std::optional<HeldLog> m_heldLog;
+    std::vector<typinglog::P> m_swipePath;
 
     QString m_lastCommitted;
     QStringList m_history;

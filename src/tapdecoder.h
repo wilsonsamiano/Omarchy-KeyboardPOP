@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -82,6 +83,24 @@ struct Tuning {
     // unknown like "wyd" is common, a 12-letter one is a typo).
     int unknownRank = 12000;
     float unknownPrice = 2.f, unknownPerLetter = 1.5f;
+    // Word pairs (Dec 2026, from SafePop): P(word | the word before),
+    // mixed with the frequency-rank estimate of P(word). unigramNorm is
+    // the sum of 1/(rank + lmOffset) over the word list, which turns a
+    // rank into a probability.
+    float pairWeight = .25f, unigramNorm = 7.4f;
+    // The word AFTER, when it is already typed (the whole-word fix of an
+    // earlier word): how well it follows each candidate, P(next | word).
+    float followWeight = .5f;
+};
+
+// What the words around this one say. Empty means no pair model.
+struct PairHints {
+    // P(word | the word before), 0..1, lowercase words.
+    const std::unordered_map<std::string, float> *nextProb = nullptr;
+    // P(the word after | candidate), 0..1, when the word after is typed;
+    // followRank is that next word's frequency rank.
+    std::function<float(const std::string &)> followProb;
+    int followRank = 0;
 };
 
 class Decoder {
@@ -96,7 +115,8 @@ public:
     // sentence predicts next -> their place in that prediction (0 = best).
     bool decode(const std::vector<Tap> &taps, const Geometry &geometry, Result &out,
                 const std::vector<std::string> &personal = {},
-                const std::unordered_map<std::string, int> &context = {}, int maxAlternatives = 3) const;
+                const std::unordered_map<std::string, int> &context = {}, int maxAlternatives = 3,
+                const PairHints &pairs = {}) const;
 
     Tuning tuning;
 
@@ -116,6 +136,12 @@ struct ReplacePolicy {
     // is overwhelmingly more likely (an edge tap, never a centre tap).
     float realWordMargin = 5.f, realWordLead = 2.f;
     bool shouldReplace(const Result &r) const;
+    // An EARLIER word, checked again once the word after it is typed
+    // (Dec 2026, from SafePop: "I yell you" -> "I tell you"). It was
+    // already left alone once without the next word; SafePop tuned these
+    // on test sentences so no correct word was changed.
+    float nextTypoMargin = .5f, nextRealWordMargin = 3.f, nextRealWordLead = 1.f;
+    bool shouldReplaceWithNext(const Result &r) const;
 };
 
 // Learns where this user's fingers actually land on each key. Most people

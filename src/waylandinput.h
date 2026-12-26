@@ -45,6 +45,7 @@ public:
     bool isPassword() const override;
     bool wantsAutoCapitalization() const override;
     bool wantsAutocorrection() const override;
+    bool wantsLearning() const override;
 
     // The keyboard was shown by hand: start from an empty, known context.
     void resetContext();
@@ -99,6 +100,7 @@ private:
         uint32_t hint = 0, purpose = 0;
     } m_pendingState, m_state;
     bool m_active = false;
+    bool m_activated = false; // `activate` came since the last `done`
     uint32_t m_serial = 0;
 
     // What this keyboard typed since it last knew the cursor: the only

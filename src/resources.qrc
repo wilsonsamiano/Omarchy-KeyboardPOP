@@ -13,5 +13,7 @@
         <file alias="data/words_es.txt">data/words_es.txt</file>
         <file alias="data/tables.json">data/tables.json</file>
         <file alias="data/ngram_model.txt">data/ngram_model.txt</file>
+        <file alias="data/books_pairs.txt">data/books_pairs.txt</file>
+        <file alias="data/export_skip_names.txt">data/export_skip_names.txt</file>
     </qresource>
 </RCC>

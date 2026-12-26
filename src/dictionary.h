@@ -7,13 +7,16 @@
 #include <QString>
 #include <QStringList>
 
+#include "pairmodel.h"
+
 // The word knowledge behind suggestions, autocorrect, and swipe typing,
 // ported from PressPop's Dictionary.kt and NgramModel.kt. Everything is
 // on-device: the word lists and phrase tables are compiled into the binary.
 class Dictionary {
 public:
-    // Loads from a directory holding words_<code>.txt, tables.json and
-    // ngram_model.txt; the app uses the compiled-in ":/data".
+    // Loads from a directory holding words_<code>.txt, tables.json,
+    // ngram_model.txt and books_pairs.txt; the app uses the compiled-in
+    // ":/data".
     explicit Dictionary(const QString &dataDirectory = ":/data");
 
     QString language() const { return m_language; }
@@ -21,6 +24,9 @@ public:
     static QStringList languages() { return {"en", "tl", "es"}; }
 
     bool isWord(const QString &word) const;
+    // Mostly names of people and places, kept out of the swipe-data export
+    // (export_skip_names.txt), lowercase.
+    QStringList exportSkipNames() const;
     int rankOf(const QString &lowerWord) const; // -1 when not a word
 
     // Up to five words starting with prefix: personal first, then the
@@ -57,6 +63,9 @@ public:
     QStringList ngramNext(const QStringList &words) const;
     QStringList trigramNext(const QString &previous2, const QString &previous) const;
     QStringList bigramNext(const QString &previous) const { return m_bigrams.value(previous); }
+    // Word pairs from the dialogue model and English books (Dec 2026,
+    // from SafePop), English only; see pairmodel.h.
+    const pairmodel::PairModel &pairs() const { return m_pairs; }
 
     // Swipe candidates in frequency order, original casing and lowercase.
     const QStringList &swipeWords() const { return m_poolOriginal; }
@@ -89,6 +98,7 @@ private:
     QHash<QString, QString> m_contractions, m_rankCasing, m_brandCasing;
     QHash<QString, QStringList> m_bigrams, m_trigrams, m_ngrams;
     QHash<QString, QSet<QString>> m_confusables;
+    pairmodel::PairModel m_pairs;
 
     // Index of the active list plus brand names.
     QSet<QString> m_wordSet;

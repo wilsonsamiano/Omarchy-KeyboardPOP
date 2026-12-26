@@ -1,5 +1,7 @@
 #pragma once
 
+#include <utility>
+
 #include <QHash>
 #include <QObject>
 #include <QSet>
@@ -39,6 +41,13 @@ public:
     bool noteKept(const QString &word, bool capitalizedMidSentence = false);
     void notePair(const QString &previous, const QString &next);
     QStringList learnedNextWords(const QString &previous) const;
+    // The user's own word pairs (Dec 2026, from SafePop): every next word
+    // counted after `previous`; one pair's count and the total after
+    // `previous`; and taking one pair back, when a word it was counted
+    // for turned out to be a typo or a fix that was undone.
+    QHash<QString, int> learnedPairCounts(const QString &previous) const;
+    std::pair<int, int> pairStats(const QString &previous, const QString &next) const;
+    void forgetPair(const QString &previous, const QString &next);
 
     QByteArray exportJson() const;
     // Merges a backup in, keeping the larger count; returns words added.

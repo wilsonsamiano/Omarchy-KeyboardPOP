@@ -589,6 +589,7 @@ void KeyboardView::release(QPointF point, bool cancelled) {
     const bool wasCursor = m_cursorMode, wasVariant = m_variantMode, deleteRepeated = m_deleteRepeated;
     const QString variant = m_variants.value(m_variantSelected);
     const QStringList swipe = wasSwipe ? matchSwipe() : QStringList();
+    const auto swipePoints = m_points;
     resetGesture();
     update();
 
@@ -610,8 +611,10 @@ void KeyboardView::release(QPointF point, bool cancelled) {
         return;
     }
     if (wasSwipe) {
-        if (!swipe.isEmpty())
+        if (!swipe.isEmpty()) {
+            m_backend->noteSwipePath(swipePoints);
             m_backend->swipeWord(swipe.first(), swipe.mid(1));
+        }
         return;
     }
     fireKey(pressed, deleteRepeated, downPoint);
@@ -756,6 +759,7 @@ QStringList KeyboardView::matchSwipe() const {
     trace.previousWord = m_backend->previousWord();
     trace.contextWords = m_backend->contextWords();
     trace.personalWords = m_backend->personalWords();
+    trace.nextProb = m_backend->pairProbFor(trace.previousWord);
     // Best first; the runners-up go to the strip.
     const QStringList shapes = matchSwipeShapes(trace, m_backend->dictionary(), 3);
     logSwipe(trace, shapes);
