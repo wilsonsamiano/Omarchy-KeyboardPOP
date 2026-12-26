@@ -134,6 +134,32 @@ QStringList Personal::learnedNextWords(const QString &previous) const {
     return words;
 }
 
+QHash<QString, int> Personal::learnedPairCounts(const QString &previous) const {
+    return m_pairs.value(previous.toLower());
+}
+
+std::pair<int, int> Personal::pairStats(const QString &previous, const QString &next) const {
+    const auto it = m_pairs.constFind(previous.toLower());
+    if (it == m_pairs.constEnd())
+        return {0, 0};
+    int total = 0;
+    for (int c : *it)
+        total += c;
+    return {it->value(next.toLower()), total};
+}
+
+void Personal::forgetPair(const QString &previous, const QString &next) {
+    const QString a = previous.toLower(), b = next.toLower();
+    auto it = m_pairs.find(a);
+    if (it == m_pairs.end() || !it->contains(b))
+        return;
+    if (--(*it)[b] <= 0)
+        it->remove(b);
+    if (it->isEmpty())
+        m_pairs.erase(it);
+    scheduleSave();
+}
+
 QByteArray Personal::exportJson() const {
     QJsonObject json{{"format", "safepop-backup"}, {"version", 1}};
     QStringList manual = m_manual, counts, caps, pairs;

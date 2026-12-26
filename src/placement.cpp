@@ -1,4 +1,5 @@
 #include "placement.h"
+#include "tapgate.h"
 #include "touchwatcher.h"
 
 #include <QDir>
@@ -22,6 +23,7 @@ Placement::Placement(QSettings &settings, QObject *parent) : QObject(parent), m_
     m_settle.setInterval(24);
     connect(&m_settle, &QTimer::timeout, this, [this] { m_moving = false; });
     m_floating = settings.value("floating", false).toBool();
+    m_micro = settings.value("micro", false).toBool();
     m_placed = settings.contains("floatLeft") && settings.contains("floatBottom");
     m_offset = QPoint(settings.value("floatLeft", 0).toInt(), settings.value("floatBottom", 24).toInt());
 }
@@ -52,6 +54,27 @@ void Placement::setFloating(bool floating) {
     m_settings.setValue("floating", floating);
     emit floatingChanged();
     apply();
+}
+
+QString Placement::size() const {
+    return !m_floating ? QStringLiteral("docked") : m_micro ? QStringLiteral("micro") : QStringLiteral("floating");
+}
+
+void Placement::setSize(const QString &size) {
+    const bool micro = size == "micro";
+    if (micro != m_micro) {
+        m_micro = micro;
+        m_settings.setValue("micro", micro);
+        if (m_floating) {
+            emit floatingChanged();
+            apply();
+        }
+    }
+    setFloating(size != "docked");
+}
+
+void Placement::nextSize() {
+    setSize(size() == "docked" ? "floating" : size() == "floating" ? "micro" : "docked");
 }
 
 QSize Placement::screenSize() const {
@@ -104,7 +127,13 @@ int Placement::screenTransform() {
     QFile file(QDir::homePath() + "/.local/state/autorotate/transform");
     if (!file.open(QIODevice::ReadOnly))
         return 0;
-    return QString::fromUtf8(file.readAll()).trimmed().toInt() & 3;
+    return quarterTurns(file.readAll());
+}
+
+QPointF Placement::toScreen(const QPointF &panel) const {
+    const QPointF p = turned(panel, screenTransform());
+    const QSize screen = screenSize();
+    return {p.x() * screen.width(), p.y() * screen.height()};
 }
 
 void Placement::beginDrag() {

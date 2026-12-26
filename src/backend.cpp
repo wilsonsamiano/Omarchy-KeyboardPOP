@@ -4,6 +4,8 @@
 #include "dictionary.h"
 #include "personal.h"
 
+#include <QDir>
+#include <QFileInfo>
 #include <QRegularExpression>
 #include <algorithm>
 #include <utility>
@@ -150,6 +152,7 @@ void Backend::erase(int characters) {
 }
 
 void Backend::reset() {
+    flushHeldLog();
     if (m_modifiers) {
         m_modifiers = 0;
         emit modifiersChanged();
@@ -160,6 +163,7 @@ void Backend::reset() {
     m_pending.reset();
     m_lastCorrected.reset();
     m_swipeAlternative.reset();
+    m_spaceWord.reset();
     m_lastCommitted.clear();
     m_history.clear();
     if (!m_shiftLock)
@@ -281,6 +285,19 @@ QStringList Backend::predictedNext(const QStringList &context) const {
     // The user's own sentences first, then the language model, then the tables.
     QStringList all = m_personal.learnedNextWords(previous) + m_dictionary.ngramNext(context)
                       + m_dictionary.trigramNext(previous2, previous) + m_dictionary.bigramNext(previous);
+    // Then the word-pair model (Dec 2026, from SafePop): the dialogue and
+    // book pairs mixed, then the book pairs alone. They can carry a
+    // fragment or a name, so only real dictionary words are offered.
+    if (m_dictionary.language() == "en") {
+        const std::string prev = previous.toLower().toStdString();
+        const pairmodel::PairModel &pairs = m_dictionary.pairs();
+        for (const auto &list : {pairs.nextWordsMixed(prev), pairs.nextWordsFromBooks(prev)})
+            for (const std::string &w : list) {
+                const QString word = QString::fromStdString(w);
+                if ((word.size() > 1 || word == "a" || word == "i") && m_dictionary.isWord(word))
+                    all << word;
+            }
+    }
     all.removeDuplicates();
     return all.mid(0, 12);
 }
@@ -410,32 +427,235 @@ bool Backend::tapDecode(const QString &word, tapdecoder::Result &result) {
     for (qsizetype i = 0; i < word.size(); ++i)
         if (char16_t(m_taps[size_t(i)].letter) != word[i].toLower().unicode())
             return false;
-    if (m_decoderLanguage != m_dictionary.language()) {
-        std::vector<std::string> words;
-        std::vector<int> ranks;
-        for (const QString &w : m_dictionary.swipeWordsLower())
-            words.push_back(w.toStdString());
-        for (int r : m_dictionary.swipeRanks())
-            ranks.push_back(r);
-        if (ranks.size() != words.size())
-            ranks.clear();
-        m_decoder.setWords(words, ranks);
-        m_decoderLanguage = m_dictionary.language();
-    }
+    ensureDecoderWords();
     if (!m_decoder.hasWords())
         return false;
+    const QStringList before = contextWordsBeforeCurrent();
+    // Word pairs: how likely each word is after the one before it.
+    const pairmodel::Probs next = before.isEmpty() ? pairmodel::Probs() : pairProbFor(before.last());
+    tapdecoder::PairHints hints;
+    hints.nextProb = &next;
+    return m_decoder.decode(m_taps, m_touchModel.adjusted(m_letterGeometry), result, personalLower(),
+                            tapContext(before), 3, hints);
+}
+
+void Backend::ensureDecoderWords() {
+    if (m_decoderLanguage == m_dictionary.language())
+        return;
+    std::vector<std::string> words;
+    std::vector<int> ranks;
+    for (const QString &w : m_dictionary.swipeWordsLower())
+        words.push_back(w.toStdString());
+    for (int r : m_dictionary.swipeRanks())
+        ranks.push_back(r);
+    if (ranks.size() != words.size())
+        ranks.clear();
+    m_decoder.setWords(words, ranks);
+    m_decoderLanguage = m_dictionary.language();
+}
+
+std::vector<std::string> Backend::personalLower() const {
     std::vector<std::string> personal;
     for (const QString &p : m_personal.allWords())
         personal.push_back(p.toLower().toStdString());
+    return personal;
+}
+
+// The words the sentence predicts next, best first, as the decoder wants them.
+std::unordered_map<std::string, int> Backend::tapContext(const QStringList &wordsBefore) const {
     std::unordered_map<std::string, int> context;
-    for (const QString &p : predictedNext(contextWordsBeforeCurrent())) {
+    for (const QString &p : predictedNext(wordsBefore)) {
         const std::string lower = p.toLower().toStdString();
         if (!context.count(lower))
             context.emplace(lower, int(context.size()));
         if (context.size() >= 8)
             break;
     }
-    return m_decoder.decode(m_taps, m_touchModel.adjusted(m_letterGeometry), result, personal, context);
+    return context;
+}
+
+// The general pairs mixed with the user's own (Dec 2026, Wilson picked
+// "learn my word pairs" for SafePop): the word this user usually sends
+// after the word before it wins close calls. English only, like the rest
+// of the pair model.
+pairmodel::Probs Backend::pairProbFor(const QString &previous) const {
+    if (m_dictionary.language() != "en" || previous.isEmpty())
+        return {};
+    const QString prev = previous.toLower();
+    const QHash<QString, int> own = m_personal.learnedPairCounts(prev);
+    std::unordered_map<std::string, int> counts;
+    for (auto it = own.begin(); it != own.end(); ++it)
+        counts.emplace(it.key().toStdString(), it.value());
+    const pairmodel::PairModel &pairs = m_dictionary.pairs();
+    return pairs.blendPairs(pairs.nextProb(prev.toStdString()), counts);
+}
+
+// Whole-word fix from context (Dec 2026, from SafePop, where Wilson picked
+// "fix the whole word"). `earlier` is the word before `next`, left as
+// tapped at its own Space. Once `next` is typed it can make a slip clear:
+// "I yell you" -> "I tell you", "teh dog" -> "the dog". The earlier
+// word's taps are scored again, now also by how well `next` follows each
+// candidate; the bar (ReplacePolicy::shouldReplaceWithNext) is the one
+// SafePop tuned so no correct word was changed. Where the field allows
+// autocorrection both words are swapped at once and Delete or the left
+// slot undoes it, as for any fix; otherwise the fix is only offered in the
+// strip. Never on a personal word or in a password field, and only while
+// the text before the cursor is still exactly the two words.
+// ---- The private typing log ----
+
+void Backend::setTypingLogPath(const QString &path) {
+    if (path != m_typingLogPath)
+        m_heldLog.reset();
+    m_typingLogPath = path;
+    if (!path.isEmpty())
+        QDir().mkpath(QFileInfo(path).absolutePath());
+}
+
+void Backend::noteSwipePath(const QVector<QPointF> &points) {
+    m_swipePath.clear();
+    if (m_typingLogPath.isEmpty())
+        return;
+    for (const QPointF &p : points)
+        m_swipePath.push_back({float(p.x()), float(p.y())});
+}
+
+bool Backend::typingLogOn() const {
+    return !m_typingLogPath.isEmpty() && m_sink && !password() && m_sink->wantsLearning()
+           && m_letterGeometry.valid();
+}
+
+void Backend::holdForLog(bool swiped, const QString &word, std::vector<typinglog::P> points) {
+    m_heldLog = HeldLog{swiped, word, std::move(points)};
+}
+
+void Backend::flushHeldLog() {
+    if (!m_heldLog)
+        return;
+    const HeldLog held = std::move(*m_heldLog);
+    m_heldLog.reset();
+    if (m_typingLogPath.isEmpty() || !m_letterGeometry.valid())
+        return;
+    // Measured from the top-left letter key, in keys.
+    typinglog::P origin{1e9f, 1e9f};
+    for (int k = 0; k < 26; ++k)
+        if (m_letterGeometry.known[k]) {
+            origin.x = std::min(origin.x, m_letterGeometry.centre[k].x);
+            origin.y = std::min(origin.y, m_letterGeometry.centre[k].y);
+        }
+    const std::string word = held.word.toStdString();
+    const float w = m_letterGeometry.keyWidth, h = m_letterGeometry.keyHeight;
+    const std::string line =
+        held.swiped ? typinglog::swipeLine(word, held.points, origin, w, h, m_keyboardSize.toStdString(),
+                                           m_dictionary.language().toStdString())
+                    : typinglog::tapLine(word, held.points, origin, w, h);
+    if (!line.empty())
+        typinglog::append(m_typingLogPath.toStdString(), line);
+}
+
+bool Backend::fixEarlierWord(const SpaceWord &e, const QString &next) {
+    if (password() || m_dictionary.language() != "en" || !m_dictionary.isWord(next)
+        || m_personal.isPersonal(e.typed))
+        return false;
+    if (const auto field = fieldWordBeforeCursor(); field && *field != next)
+        return false;
+    const QString pair = e.typed + ' ' + next;
+    const auto text = before();
+    if (!text || !text->endsWith(pair))
+        return false;
+    const QString head = text->left(text->size() - pair.size());
+    if (!head.isEmpty() && (head.back().isLetterOrNumber() || head.back() == '\''))
+        return false;
+    if (e.typed[0].isUpper() && !isCapitalizeStart(head))
+        return false;
+    ensureDecoderWords();
+    if (!m_decoder.hasWords())
+        return false;
+
+    const std::string nextLower = next.toLower().toStdString();
+    const int nextRank = m_dictionary.rankOf(next.toLower());
+    tapdecoder::PairHints hints;
+    hints.followRank = nextRank >= 0 ? nextRank : 20000;
+    hints.followProb = [this, nextLower](const std::string &candidate) {
+        const auto [count, total] = m_personal.pairStats(QString::fromStdString(candidate),
+                                                         QString::fromStdString(nextLower));
+        return m_dictionary.pairs().blendOne(m_dictionary.pairs().pairProb(candidate, nextLower), count, total);
+    };
+    // The pairs this word just made were learned as it went in, before
+    // anyone could tell it was a typo; counted here, they would vote for
+    // the typo itself. Left out of this one check, then put back.
+    const QString typedLower = e.typed.toLower(), nextLowerQ = next.toLower();
+    const QString prevLower = e.before.isEmpty() ? QString() : e.before.last().toLower();
+    const bool hadBefore = !prevLower.isEmpty() && m_personal.pairStats(prevLower, typedLower).first > 0;
+    const bool hadAfter = m_personal.pairStats(typedLower, nextLowerQ).first > 0;
+    if (hadBefore)
+        m_personal.forgetPair(prevLower, typedLower);
+    if (hadAfter)
+        m_personal.forgetPair(typedLower, nextLowerQ);
+    const pairmodel::Probs nextProb = prevLower.isEmpty() ? pairmodel::Probs() : pairProbFor(prevLower);
+    hints.nextProb = &nextProb;
+    tapdecoder::Result r;
+    const bool decoded = m_decoder.decode(e.taps, m_touchModel.adjusted(e.geometry), r, personalLower(),
+                                          tapContext(e.before), 3, hints);
+    if (hadBefore)
+        m_personal.notePair(prevLower, typedLower);
+    if (hadAfter)
+        m_personal.notePair(typedLower, nextLowerQ);
+    if (!decoded)
+        return false;
+    const QString pick = QString::fromStdString(r.word);
+    if (!tapdecoder::ReplacePolicy().shouldReplaceWithNext(r) || pick.compare(e.typed, Qt::CaseInsensitive) == 0
+        || !m_dictionary.mayAutoReplace(e.typed, pick))
+        return false;
+    const QString special = m_dictionary.specialCasing(pick);
+    const QString fix = !special.isEmpty() ? special : e.typed[0].isUpper() ? capitalizeFirst(pick) : pick;
+    const QString fixedPair = fix + ' ' + next;
+    if (m_sink->wantsAutocorrection()) {
+        replaceBefore(pair.size(), fixedPair);
+        m_lastCorrected = Correction{pair, fixedPair};
+        swapCommittedWord(e.typed, fix);
+    } else {
+        m_pending = Correction{pair, fixedPair};
+    }
+    return true;
+}
+
+// An earlier word was swapped (an undo, or a whole-word fix): puts the new
+// word in its place in the recent words and moves the word pairs it was
+// part of, so a typo that was fixed, or a fix that was undone, is not
+// learned as a pair.
+void Backend::swapCommittedWord(const QString &oldWord, const QString &newWord) {
+    const QString o = oldWord.trimmed().toLower(), n = newWord.trimmed().toLower();
+    if (o.isEmpty() || n.isEmpty() || o == n || password())
+        return;
+    int i = -1;
+    for (int k = int(m_history.size()) - 1; k >= std::max(0, int(m_history.size()) - 3); --k)
+        if (m_history[k] == o) {
+            i = k;
+            break;
+        }
+    if (i < 0)
+        return;
+    if (i > 0) {
+        m_personal.forgetPair(m_history[i - 1], o);
+        m_personal.notePair(m_history[i - 1], n);
+    }
+    if (i + 1 < m_history.size()) {
+        m_personal.forgetPair(o, m_history[i + 1]);
+        m_personal.notePair(n, m_history[i + 1]);
+    }
+    m_history[i] = n;
+    if (i == m_history.size() - 1)
+        m_lastCommitted = n;
+}
+
+// After an undo, the recent words and pairs go back to what was typed (one
+// word, or the first of a whole-word fix's two).
+void Backend::undoCommittedSwap(const Correction &corrected) {
+    const QString a = corrected.replacement, b = corrected.original;
+    if (a.contains(' ') && b.contains(' '))
+        swapCommittedWord(a.section(' ', 0, 0), b.section(' ', 0, 0));
+    else if (!a.contains(' ') && !b.contains(' '))
+        swapCommittedWord(a, b);
 }
 
 // The word that ended up in the text tells the touch model where this
@@ -590,6 +810,7 @@ void Backend::typeCharacter(const QString &text) {
         if (m_shiftOn && !m_shiftLock)
             setShift(false, false);
     } else {
+        m_spaceWord.reset();
         if (!m_typed.isEmpty() && !password() && Punctuation.contains(first)) {
             const QString committed = finishWord();
             recordCommittedWord(committed);
@@ -649,8 +870,40 @@ void Backend::space() {
         refresh();
         return;
     }
-    if (!m_typed.isEmpty())
-        recordCommittedWord(finishWord());
+    if (!m_typed.isEmpty()) {
+        // The word before this one, if Space left it as tapped: checked
+        // again below, now that this word is known.
+        const std::optional<SpaceWord> earlier = std::exchange(m_spaceWord, std::nullopt);
+        const QString typed = m_typed;
+        QStringList wordsBefore = contextWordsBeforeCurrent();
+        const std::vector<tapdecoder::Tap> taps = m_taps;
+        const bool tapsWhole = !m_tapsBroken && taps.size() == size_t(typed.size()) && m_letterGeometry.valid();
+        const QString committed = finishWord();
+        recordCommittedWord(committed);
+        const bool leftAsTyped = committed == typed && !m_lastCorrected;
+        if (leftAsTyped && earlier && !m_pending && fixEarlierWord(*earlier, committed) && !wordsBefore.isEmpty()
+            && m_lastCorrected) {
+            wordsBefore.last() = m_lastCorrected->replacement.section(' ', 0, 0).toLower();
+            if (m_heldLog && !m_heldLog->swiped)
+                m_heldLog->word = m_lastCorrected->replacement.section(' ', 0, 0);
+        }
+        // The word before is kept now; this one waits for the next.
+        flushHeldLog();
+        if (tapsWhole && typingLogOn()) {
+            std::vector<typinglog::P> points;
+            for (const auto &tap : taps)
+                points.push_back({tap.x, tap.y});
+            holdForLog(false, committed, std::move(points));
+        }
+        // Keep this word for the same check at the next Space, if it went
+        // in exactly as tapped.
+        const auto field = fieldWordBeforeCursor();
+        if (leftAsTyped && tapsWhole && m_dictionary.language() == "en" && (!field || *field == typed)
+            && isAscii(typed) && std::all_of(typed.begin(), typed.end(), [](QChar c) { return c.isLetter(); })
+            && std::none_of(typed.begin() + 1, typed.end(), [](QChar c) { return c.isUpper(); })
+            && !m_personal.isPersonal(typed))
+            m_spaceWord = SpaceWord{typed, taps, m_letterGeometry, wordsBefore};
+    }
     commit(" ");
     m_typed.clear();
     m_autoSpaced = false;
@@ -671,16 +924,26 @@ bool Backend::tryUndoLastCorrection() {
     else
         return false;
     replaceBefore(corrected.replacement.size() + 1, corrected.original + terminator);
-    m_personal.addManual(corrected.original);
+    // A whole-word fix holds two words ("yell you" -> "tell you"); only
+    // the first was changed, so only it is learned.
+    m_personal.addManual(corrected.original.section(' ', 0, 0));
+    undoCommittedSwap(corrected);
     m_lastCorrected.reset();
+    m_spaceWord.reset();
     refresh();
     return true;
 }
 
 void Backend::backspace() {
-    if (!m_sink || sendLatched("BackSpace") || tryUndoLastCorrection())
+    if (!m_sink)
+        return;
+    // Deleting straight after a word: it wasn't kept, so it isn't logged.
+    if (m_typed.isEmpty())
+        m_heldLog.reset();
+    if (sendLatched("BackSpace") || tryUndoLastCorrection())
         return;
     m_sink->sendKey(TextSink::Key::BackSpace);
+    m_spaceWord.reset();
     m_sent.clear();
     if (!m_typed.isEmpty())
         m_typed.chop(m_typed.size() >= 2 && m_typed.back().isLowSurrogate() ? 2 : 1);
@@ -695,6 +958,9 @@ void Backend::backspace() {
 void Backend::deleteWord() {
     if (!m_sink)
         return;
+    if (m_typed.isEmpty())
+        m_heldLog.reset();
+    m_spaceWord.reset();
     if (const auto text = before(); text && !text->isEmpty()) {
         // The spaces before the cursor, then the word before them.
         int n = text->size();
@@ -719,6 +985,8 @@ void Backend::deleteWord() {
 void Backend::enter() {
     if (!m_sink || sendLatched("Return"))
         return;
+    flushHeldLog();
+    m_spaceWord.reset();
     m_pending.reset();
     if (!m_typed.isEmpty() && !password())
         recordCommittedWord(finishWord());
@@ -733,6 +1001,8 @@ void Backend::enter() {
 void Backend::moveCursor(int columns, int lines) {
     if (!m_sink)
         return;
+    flushHeldLog();
+    m_spaceWord.reset();
     m_sent.clear();
     for (int i = 0; i < std::abs(columns); ++i)
         m_sink->sendKey(columns < 0 ? TextSink::Key::Left : TextSink::Key::Right);
@@ -751,6 +1021,8 @@ void Backend::swipeWord(const QString &word, const QStringList &alternatives) {
         return;
     if (!m_typed.isEmpty())
         space();
+    flushHeldLog();
+    m_spaceWord.reset();
     m_pending.reset();
     m_lastCorrected.reset();
 
@@ -767,6 +1039,9 @@ void Backend::swipeWord(const QString &word, const QStringList &alternatives) {
         commit(" ");
     commit(password() ? committed : committed + ' ');
     m_autoSpaced = !password();
+    if (typingLogOn() && m_swipePath.size() >= 2)
+        holdForLog(true, swiped, std::move(m_swipePath));
+    m_swipePath.clear();
 
     // "well" and "we'll" glide the same; offer the other in the strip.
     // Otherwise offer the glide's runner-up word, as Gboard does: one tap
@@ -797,6 +1072,7 @@ void Backend::swipeWord(const QString &word, const QStringList &alternatives) {
 void Backend::pickSuggestion(int index) {
     if (!m_sink || password())
         return;
+    m_spaceWord.reset();
     const QString picked = m_suggestions.value(index);
     if (picked.isEmpty())
         return;
@@ -833,6 +1109,8 @@ void Backend::pickSuggestion(int index) {
         m_swipeAlternative.reset();
         if (text && text->endsWith(alternative.original + ' ')) {
             replaceBefore(alternative.original.size() + 1, alternative.replacement + ' ');
+            if (m_heldLog && m_heldLog->swiped)
+                m_heldLog->word = alternative.replacement;
             if (!m_history.isEmpty())
                 m_history.last() = alternative.replacement.toLower();
             m_lastCommitted = alternative.replacement.toLower();

@@ -122,14 +122,26 @@ Dictionary::Dictionary(const QString &dataDirectory) : m_directory(dataDirectory
             qsizetype end = m_ngramText.indexOf('\n', start);
             if (end < 0)
                 end = m_ngramText.size();
-            if (QByteArrayView(m_ngramText).sliced(start, end - start).indexOf('|') > 0)
+            const QByteArrayView line = QByteArrayView(m_ngramText).sliced(start, end - start);
+            if (line.indexOf('|') > 0) {
                 m_ngramLines << quint32(start);
+                m_pairs.addNgramLine(std::string(line.data(), size_t(line.size())));
+            }
             start = end + 1;
         }
         std::sort(m_ngramLines.begin(), m_ngramLines.end(), [this](quint32 a, quint32 b) {
             return phraseAt(m_ngramText, a) < phraseAt(m_ngramText, b);
         });
+        m_pairs.finishNgrams();
     }
+
+    // Book word pairs (Google Books Ngram Viewer English 2-grams v3,
+    // CC BY 3.0; credit in the README). Without the file the dialogue
+    // pairs carry on alone.
+    QFile books(m_directory + "/books_pairs.txt");
+    if (books.open(QIODevice::ReadOnly))
+        for (const QByteArray &line : books.readAll().split('\n'))
+            m_pairs.addBooksLine(line.toStdString());
 
     rebuildIndex();
 }
@@ -189,6 +201,16 @@ void Dictionary::rebuildIndex() {
 
 bool Dictionary::isWord(const QString &word) const {
     return m_wordSet.contains(word.toLower());
+}
+
+QStringList Dictionary::exportSkipNames() const {
+    QStringList out;
+    for (const QString &line : readLines(m_directory + "/export_skip_names.txt")) {
+        const QString name = line.trimmed().toLower();
+        if (!name.isEmpty() && !name.startsWith('#'))
+            out << name;
+    }
+    return out;
 }
 
 int Dictionary::rankOf(const QString &lowerWord) const {

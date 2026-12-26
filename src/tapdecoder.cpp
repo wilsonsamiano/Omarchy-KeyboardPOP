@@ -104,7 +104,8 @@ void Decoder::setWords(const std::vector<std::string> &lower, const std::vector<
 
 bool Decoder::decode(const std::vector<Tap> &taps, const Geometry &geometry, Result &out,
                      const std::vector<std::string> &personal,
-                     const std::unordered_map<std::string, int> &context, int maxAlternatives) const {
+                     const std::unordered_map<std::string, int> &context, int maxAlternatives,
+                     const PairHints &pairs) const {
     const int m = int(taps.size());
     if (m == 0 || !geometry.valid() || m_lower.empty())
         return false;
@@ -140,6 +141,18 @@ bool Decoder::decode(const std::vector<Tap> &taps, const Geometry &geometry, Res
         if (isPersonal)
             rank = std::min(rank, t.personalRank);
         float c = std::log(float(rank) + t.lmOffset);
+        // Word pairs, written as a bonus on the rank cost so a word the
+        // pair model has never seen keeps exactly its old cost.
+        if (pairs.nextProb) {
+            const auto pb = pairs.nextProb->find(low);
+            if (pb != pairs.nextProb->end() && pb->second > 0)
+                c -= std::log(1 + t.pairWeight * pb->second * (float(rank) + t.lmOffset) * t.unigramNorm);
+        }
+        if (pairs.followProb) {
+            const float pf = pairs.followProb(low);
+            if (pf > 0)
+                c -= std::log(1 + t.followWeight * pf * (float(pairs.followRank) + t.lmOffset) * t.unigramNorm);
+        }
         const auto it = context.find(low);
         if (it != context.end())
             c -= it->second < 3 ? t.contextTopBonus : t.contextBonus;
@@ -263,6 +276,13 @@ bool ReplacePolicy::shouldReplace(const Result &r) const {
         return false;
     return r.typedIsWord ? r.margin >= realWordMargin && r.lead >= realWordLead
                          : r.margin >= typoMargin && r.lead >= typoLead;
+}
+
+bool ReplacePolicy::shouldReplaceWithNext(const Result &r) const {
+    if (!r.changed || lettersOf(r.word) == r.typed)
+        return false;
+    return r.typedIsWord ? r.margin >= nextRealWordMargin && r.lead >= nextRealWordLead
+                         : r.margin >= nextTypoMargin;
 }
 
 // ---- TouchModel -------------------------------------------------------------
