@@ -4,6 +4,7 @@
 #include "virtual-keyboard-unstable-v1-client-protocol.h"
 
 #include <QTextBoundaryFinder>
+#include <cstdio>
 #include <cstring>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -101,14 +102,12 @@ void WaylandInput::setUp() {
     }
     m_vk = zwp_virtual_keyboard_manager_v1_create_virtual_keyboard(m_vkManager, m_seat);
 
-    // Printable ASCII and the editing keys are there from the start, so
-    // ordinary typing never changes the keymap; anything else is added the
-    // first time it's typed.
-    m_keysyms = {XKB_KEY_Return, XKB_KEY_BackSpace, XKB_KEY_Tab, XKB_KEY_Left, XKB_KEY_Right,
-                 XKB_KEY_Up, XKB_KEY_Down, XKB_KEY_Control_L};
-    for (uint32_t c = 0x20; c < 0x7f; ++c)
-        m_keysyms << xkb_utf32_to_keysym(c);
-    uploadKeymap();
+    // Keys go out as the evdev codes of a US keyboard. Numbering them from
+    // zero put BackSpace on evdev 2, and that code is the "1" key.
+    if (!m_keys.ok())
+        std::fprintf(stderr, "keyboardpop: US keymap failed to load; keys will not type\n");
+    else
+        uploadKeymap();
 
     if (m_imManager) {
         static const zwp_input_method_v2_listener imListener = {
@@ -334,31 +333,23 @@ void WaylandInput::typeCharacter(uint32_t codepoint) {
         pressKeysym(keysym);
 }
 
-int WaylandInput::keycodeFor(uint32_t keysym) {
-    int index = int(m_keysyms.indexOf(keysym));
-    if (index < 0) {
-        // Keycodes run out at 255; start over from the fixed keys if needed.
-        if (m_keysyms.size() >= 255 - 9)
-            m_keysyms.resize(8 + 95);
-        m_keysyms << keysym;
-        index = m_keysyms.size() - 1;
-        uploadKeymap();
-    }
-    return index + 9;
-}
-
 void WaylandInput::pressKeysym(uint32_t keysym, uint32_t modifiers) {
-    if (!m_vk)
+    if (!m_vk || keysym == XKB_KEY_NoSymbol)
         return;
-    const int keycode = keycodeFor(keysym);
+    // "A" is Shift+A and "!" is Shift+1, so the physical key and the keysym agree.
+    if (m_keys.ensure(keysym))
+        uploadKeymap();
+    const EvdevKey key = m_keys.key(keysym);
+    if (!key)
+        return;
     const uint32_t time = uint32_t(m_clock.elapsed());
     m_lastKey.start();
-    if (modifiers)
-        zwp_virtual_keyboard_v1_modifiers(m_vk, modifiers, 0, 0, 0);
-    // The protocol takes evdev codes, which are XKB keycodes minus 8.
-    zwp_virtual_keyboard_v1_key(m_vk, time, keycode - 8, WL_KEYBOARD_KEY_STATE_PRESSED);
-    zwp_virtual_keyboard_v1_key(m_vk, time, keycode - 8, WL_KEYBOARD_KEY_STATE_RELEASED);
-    if (modifiers)
+    const uint32_t mods = modifiers | (key.shift ? 1u : 0u);
+    if (mods)
+        zwp_virtual_keyboard_v1_modifiers(m_vk, mods, 0, 0, 0);
+    zwp_virtual_keyboard_v1_key(m_vk, time, key.code, WL_KEYBOARD_KEY_STATE_PRESSED);
+    zwp_virtual_keyboard_v1_key(m_vk, time, key.code, WL_KEYBOARD_KEY_STATE_RELEASED);
+    if (mods)
         zwp_virtual_keyboard_v1_modifiers(m_vk, 0, 0, 0, 0);
 }
 
@@ -379,29 +370,9 @@ void WaylandInput::sendCombo(const QString &key, int modifiers) {
 }
 
 void WaylandInput::uploadKeymap() {
-    if (!m_vk)
+    if (!m_vk || !m_keys.ok())
         return;
-    // One key per symbol, each on its own level-one key, like wtype: an
-    // uppercase letter or an emoji is its own key, so no modifier state is
-    // needed to type it.
-    QByteArray keycodes, symbols;
-    for (int i = 0; i < m_keysyms.size(); ++i) {
-        char name[64];
-        if (xkb_keysym_get_name(m_keysyms[i], name, sizeof name) < 0)
-            std::snprintf(name, sizeof name, "0x%x", m_keysyms[i]);
-        keycodes += QByteArray("    <K") + QByteArray::number(i) + "> = " + QByteArray::number(i + 9) + ";\n";
-        symbols += QByteArray("    key <K") + QByteArray::number(i) + "> {[ " + name + " ]};\n";
-    }
-    const int control = int(m_keysyms.indexOf(uint32_t(XKB_KEY_Control_L)));
-    if (control >= 0)
-        symbols += QByteArray("    modifier_map Control { <K") + QByteArray::number(control) + "> };\n";
-    const QByteArray keymap = "xkb_keymap {\n"
-                              "  xkb_keycodes \"keyboardpop\" {\n    minimum = 8;\n    maximum = 255;\n"
-                              + keycodes + "  };\n"
-                              "  xkb_types \"keyboardpop\" { include \"complete\" };\n"
-                              "  xkb_compatibility \"keyboardpop\" { include \"complete\" };\n"
-                              "  xkb_symbols \"keyboardpop\" {\n" + symbols + "  };\n"
-                              "};\n";
+    const QByteArray keymap = QByteArray::fromStdString(m_keys.keymapText());
 
     const int fd = memfd_create("keyboardpop-keymap", MFD_CLOEXEC);
     if (fd < 0)
