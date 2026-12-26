@@ -19,10 +19,12 @@ HEADERS += \
     src/theme.h \
     src/touchwatcher.h \
     src/translator.h \
-    src/waylandinput.h
+    src/waylandinput.h \
+    src/evdevkeys.h
 
 SOURCES += \
     src/main.cpp \
+    src/evdevkeys.cpp \
     src/backend.cpp \
     src/dictionary.cpp \
     src/keyboardview.cpp \

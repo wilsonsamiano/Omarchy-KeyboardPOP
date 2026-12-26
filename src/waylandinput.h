@@ -2,8 +2,8 @@
 
 #include <QElapsedTimer>
 #include <QObject>
-#include <QVector>
 
+#include "evdevkeys.h"
 #include "textsink.h"
 
 struct wl_display;
@@ -75,7 +75,6 @@ private:
     bool committingThroughInputMethod() const;
     void typeCharacter(uint32_t codepoint);
     void pressKeysym(uint32_t keysym, uint32_t modifiers = 0);
-    int keycodeFor(uint32_t keysym);
     void uploadKeymap();
     void flush();
     void shadowDelete(int characters);
@@ -105,7 +104,7 @@ private:
     QString m_shadow;
     bool m_shadowKnown = true;
 
-    QVector<uint32_t> m_keysyms; // keycode - 9 -> keysym
+    UsKeymap m_keys;
     QElapsedTimer m_clock;
     QElapsedTimer m_lastKey;
 };
