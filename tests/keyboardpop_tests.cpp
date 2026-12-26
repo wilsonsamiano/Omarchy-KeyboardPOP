@@ -6,9 +6,11 @@
 
 #include "backend.h"
 #include "dictionary.h"
+#include "focuswatcher.h"
 #include "keyboardview.h"
 #include "personal.h"
 #include "swipe.h"
+#include "tapgate.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -1021,6 +1023,93 @@ private slots:
         at(w, view.keys()[w].rect.width() * .45);
         backend.space();
         QCOMPARE(field.text, QString("the "));
+    }
+
+    // A tap opens the keyboard only when the app answers it as a tap on a
+    // text field, not just because some field has focus.
+    void onlyTapsOnFieldsOpenTheKeyboard() {
+        TapGate gate;
+        // The field focuses itself with no touch at all.
+        QVERIFY(!gate.fieldSignal(1000));
+        // Blank space, while that field still has focus.
+        gate.touchDown();
+        QVERIFY(!gate.tapped(5060));
+        // The field: it answers at touch-down and again as the finger lifts.
+        gate.touchDown();
+        QVERIFY(!gate.fieldSignal(8002));
+        QVERIFY(!gate.tapped(8060));
+        QVERIFY(gate.fieldSignal(8062));
+        // The answer read just before the tap.
+        gate.touchDown();
+        QVERIFY(!gate.fieldSignal(9058));
+        QVERIFY(gate.tapped(9060));
+        // A field getting focus for the first time may take a while.
+        gate.touchDown();
+        QVERIFY(!gate.tapped(10060));
+        QVERIFY(gate.fieldFocused(10190));
+        // One that has focus answers at once: this is an app moving on to a
+        // field in a window it is opening.
+        gate.touchDown();
+        QVERIFY(!gate.tapped(11060));
+        QVERIFY(!gate.fieldSignal(11190));
+        // Typing long after a tap is no answer to it.
+        gate.touchDown();
+        QVERIFY(!gate.tapped(12000));
+        QVERIFY(!gate.fieldSignal(12000 + TapGate::AnswerMs + 1));
+    }
+
+    void fieldsFocusedByANewWindowStayQuiet() {
+        TapGate gate;
+        // Tapping a button opens a menu that focuses its search box.
+        gate.touchDown();
+        QVERIFY(!gate.tapped(1060));
+        gate.focusMoved();
+        QVERIFY(!gate.fieldSignal(1090));
+        // Tapping a field in another window moves the focus first.
+        gate.touchDown();
+        gate.focusMoved();
+        QVERIFY(!gate.tapped(3060));
+        QVERIFY(gate.fieldSignal(3062));
+        // Tapping blank space in another window: its field gets focus as
+        // the finger goes down, and nothing follows.
+        gate.touchDown();
+        gate.focusMoved();
+        QVERIFY(!gate.fieldSignal(5002));
+        QVERIFY(!gate.tapped(5060));
+    }
+
+    // A terminal is one big text field, but its title bar, the taskbar and
+    // whatever lies over it are not part of it.
+    void terminalTapsCountOnlyInsideTheTerminal() {
+        const QJsonArray desktop = QJsonDocument::fromJson(R"([
+            {"mapped":true,"layer":"background","activated":false,"bbox":{"x":0,"y":0,"width":1280,"height":853}},
+            {"mapped":true,"layer":"workspace","activated":true,"minimized":false,
+             "base-geometry":{"x":3,"y":31,"width":1274,"height":778},"bbox":{"x":0,"y":0,"width":1280,"height":812}},
+            {"mapped":true,"layer":"workspace","activated":false,"minimized":false,
+             "base-geometry":{"x":0,"y":0,"width":1280,"height":812},"bbox":{"x":0,"y":0,"width":1280,"height":812}},
+            {"mapped":true,"layer":"top","activated":false,"bbox":{"x":0,"y":812,"width":1280,"height":41}},
+            {"mapped":true,"layer":"overlay","activated":false,"bbox":{"x":1180,"y":0,"width":100,"height":853}},
+            {"mapped":false,"layer":"overlay","activated":false,"bbox":{"x":0,"y":0,"width":1280,"height":853}}
+        ])").array();
+        QCOMPARE(desktop.size(), 6);
+        QVERIFY(FocusWatcher::onActiveWindow(desktop, {600, 400}));
+        QVERIFY(!FocusWatcher::onActiveWindow(desktop, {600, 15}));   // title bar
+        QVERIFY(!FocusWatcher::onActiveWindow(desktop, {600, 830}));  // taskbar
+        QVERIFY(!FocusWatcher::onActiveWindow(desktop, {1230, 400})); // side rail
+        QVERIFY(!FocusWatcher::onActiveWindow({}, {600, 400}));
+    }
+
+    void touchesFollowTheScreenRotation() {
+        QCOMPARE(quarterTurns("normal\n"), 0);
+        QCOMPARE(quarterTurns("90\n"), 1);
+        QCOMPARE(quarterTurns("180\n"), 2);
+        QCOMPARE(quarterTurns("270\n"), 3);
+        QCOMPARE(quarterTurns("3\n"), 3);
+        const QPointF p(.25, .125);
+        QCOMPARE(turned(p, 0), QPointF(.25, .125));
+        QCOMPARE(turned(p, 1), QPointF(.875, .25));
+        QCOMPARE(turned(p, 2), QPointF(.75, .875));
+        QCOMPARE(turned(p, 3), QPointF(.125, .75));
     }
 
 private:

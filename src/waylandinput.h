@@ -34,6 +34,8 @@ public:
 
     Mode mode() const { return m_mode; }
     bool fieldActive() const { return m_active; }
+    // The focused field is a terminal, which is a text field all over.
+    bool isTerminal() const;
 
     void commitText(const QString &text) override;
     void deleteBefore(int characters) override;

@@ -40,13 +40,16 @@ public:
     Q_INVOKABLE void dragBy(qreal dx, qreal dy);
     Q_INVOKABLE void endDrag();
 
+    // A point on the touch panel (fractions) to screen pixels, as rotated.
+    QPointF toScreen(const QPointF &panel) const;
+
 signals:
     void floatingChanged();
 
 private:
     void apply();
     void followFinger();
-    // The screen's rotation (Hyprland transform 0-3), from autorotate.
+    // The screen's rotation (quarter turns, 0-3), from autorotate.
     static int screenTransform();
     void clamp();
     QSize screenSize() const;

@@ -215,6 +215,10 @@ bool WaylandInput::isPassword() const {
            || (m_state.hint & (HintHiddenText | HintSensitiveData));
 }
 
+bool WaylandInput::isTerminal() const {
+    return m_active && m_state.purpose == PurposeTerminal;
+}
+
 bool WaylandInput::wantsAutoCapitalization() const {
     if (!committingThroughInputMethod())
         return true;

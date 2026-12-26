@@ -192,6 +192,8 @@ void TouchWatcher::readDevice(int fd) {
             } else if (e.type == EV_KEY && e.code == BTN_TOUCH && e.value == 0) {
                 const bool tap = d.down && !d.moved && d.since.elapsed() <= TapMaxMs;
                 d.down = false;
+                if (d.rangeX > 0 && d.rangeY > 0)
+                    m_lastPosition = QPointF(double(d.x) / d.rangeX, double(d.y) / d.rangeY);
                 if (tap)
                     emit tapped();
             } else if (e.type == EV_SYN && e.code == SYN_REPORT && d.down) {

@@ -1,4 +1,5 @@
 #include "placement.h"
+#include "tapgate.h"
 #include "touchwatcher.h"
 
 #include <QDir>
@@ -104,7 +105,13 @@ int Placement::screenTransform() {
     QFile file(QDir::homePath() + "/.local/state/autorotate/transform");
     if (!file.open(QIODevice::ReadOnly))
         return 0;
-    return QString::fromUtf8(file.readAll()).trimmed().toInt() & 3;
+    return quarterTurns(file.readAll());
+}
+
+QPointF Placement::toScreen(const QPointF &panel) const {
+    const QPointF p = turned(panel, screenTransform());
+    const QSize screen = screenSize();
+    return {p.x() * screen.width(), p.y() * screen.height()};
 }
 
 void Placement::beginDrag() {

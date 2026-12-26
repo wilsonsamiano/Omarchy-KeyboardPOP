@@ -81,8 +81,9 @@ Without fcitx5, start KeyboardPOP with the session, hidden, in
 o.launch_on_start("keyboardpop hide")
 ```
 
-It only pops up when you tap a field with your finger; clicking one with
-the mouse or tabbing to it leaves it hidden. To tell the two apart KeyboardPOP
+It only pops up when you tap the field itself with your finger; tapping
+anywhere else, clicking a field with the mouse or tabbing to it leaves it
+hidden, even while a field has focus. To tell the two apart KeyboardPOP
 reads the touchscreen, which the package's udev rule
 (`/usr/lib/udev/rules.d/70-keyboardpop-touchscreen.rules`) lets the logged-in
 user do for touchscreens only. Without that access it pops up on every

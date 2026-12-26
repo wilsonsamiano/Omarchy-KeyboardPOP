@@ -43,6 +43,9 @@ public:
     // follow the finger exactly.
     bool fingerPosition(QPointF *position) const;
 
+    // Where the last touch was, in the same terms, after the finger lifted.
+    QPointF lastPosition() const { return m_lastPosition; }
+
     // Looks for touchscreens again if none were open (e.g. the udev rule
     // was installed after KeyboardPOP started).
     void rescanIfNeeded();
@@ -87,6 +90,7 @@ private:
     QStringList m_keyboards;
     bool m_scanned = false;
     QElapsedTimer m_lastTouch;
+    QPointF m_lastPosition;
     QFileSystemWatcher *m_watcher = nullptr;
     QTimer *m_rescan = nullptr;
 };

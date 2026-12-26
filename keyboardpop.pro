@@ -10,10 +10,12 @@ LIBS += -lLayerShellQtInterface
 HEADERS += \
     src/backend.h \
     src/dictionary.h \
+    src/focuswatcher.h \
     src/keyboardview.h \
     src/personal.h \
     src/placement.h \
     src/swipe.h \
+    src/tapgate.h \
     src/tapdecoder.h \
     src/textsink.h \
     src/theme.h \
@@ -27,6 +29,7 @@ SOURCES += \
     src/evdevkeys.cpp \
     src/backend.cpp \
     src/dictionary.cpp \
+    src/focuswatcher.cpp \
     src/keyboardview.cpp \
     src/personal.cpp \
     src/placement.cpp \

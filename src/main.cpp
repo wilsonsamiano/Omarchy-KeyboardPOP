@@ -13,6 +13,7 @@
 #include <QQuickWindow>
 #include <QSettings>
 #include <QTextStream>
+#include <QTimer>
 #include <QUrl>
 #include <unistd.h>
 
@@ -20,9 +21,11 @@
 
 #include "backend.h"
 #include "dictionary.h"
+#include "focuswatcher.h"
 #include "keyboardview.h"
 #include "personal.h"
 #include "placement.h"
+#include "tapgate.h"
 #include "theme.h"
 #include "touchwatcher.h"
 #include "translator.h"
@@ -269,52 +272,81 @@ int main(int argc, char *argv[]) {
     });
 
     // As the input method, the keyboard comes and goes with text fields, but
-    // only when the field was tapped with a finger: clicking one with the
-    // mouse leaves it hidden. Without access to the touchscreen there is no
-    // telling the two apart, so any focused field brings it up.
+    // only when the field itself was tapped with a finger: clicking one with
+    // the mouse, or tapping elsewhere while one has focus, leaves it hidden
+    // (see TapGate). Without access to the touchscreen there is no telling,
+    // so any focused field brings it up.
     TouchWatcher touch;
     placement.setTouch(&touch);
-    QElapsedTimer activatedAt, hiddenAt;
-    constexpr qint64 TapWindowMs = 700;
+    FocusWatcher focus;
+    TapGate gate;
+    QElapsedTimer clock, hiddenAt;
+    clock.start();
     auto popUp = [&](const char *why) {
-        if (window->isVisible())
+        // The tap that put the keyboard away doesn't bring it back.
+        if (window->isVisible() || (hiddenAt.isValid() && hiddenAt.elapsed() < 600))
             return;
         if (debug)
             qInfo("keyboardpop: showing (%s)", why);
         backend.reset();
         window->show();
     };
+    // The news that a tap opened another window can be read just after that
+    // window's field answers, so a tapped field waits a moment for it, and
+    // longer when the answer doesn't look like a tapped field's.
+    QTimer settle;
+    settle.setSingleShot(true);
+    constexpr int SettleMs = 40, UnsureMs = 700;
+    QObject::connect(&settle, &QTimer::timeout, [&] {
+        if (input.fieldActive())
+            popUp("field tapped");
+    });
     QObject::connect(window, &QWindow::visibleChanged, [&](bool visible) {
         if (!visible)
             hiddenAt.start();
     });
     QObject::connect(&input, &WaylandInput::fieldActivated, [&] {
-        activatedAt.start();
         touch.rescanIfNeeded();
         if (debug)
-            qInfo("keyboardpop: field focused, touchscreen %s, touched recently: %d",
-                  touch.available() ? "watched" : "not readable", touch.touchedWithin(TapWindowMs));
-        if (!touch.available() || touch.touchedWithin(TapWindowMs))
-            popUp("field focused by touch");
+            qInfo("keyboardpop: field focused, touchscreen %s", touch.available() ? "watched" : "not readable");
+        if (gate.fieldFocused(clock.elapsed()))
+            settle.start(SettleMs);
+        else if (!touch.available())
+            popUp("field focused");
+    });
+    QObject::connect(&input, &WaylandInput::contextChanged, [&] {
+        if (input.fieldActive() && gate.fieldSignal(clock.elapsed()))
+            settle.start(gate.answeredPress() || !focus.connected() ? SettleMs : UnsureMs);
     });
     QObject::connect(&input, &WaylandInput::fieldDeactivated, [&] {
-        activatedAt.invalidate();
+        gate.fieldGone();
         hide();
     });
-    // The touch can also be read after the field reports focus.
-    QObject::connect(&touch, &TouchWatcher::touched, [&] {
-        if (input.fieldActive() && activatedAt.isValid() && activatedAt.elapsed() <= TapWindowMs)
-            popUp("touch right after focus");
+    QObject::connect(&focus, &FocusWatcher::focusMoved, [&] {
+        if (debug)
+            qInfo("keyboardpop: focus moved");
+        gate.focusMoved();
+        settle.stop();
     });
-    // Tapping while a field already has focus (one clicked earlier, or a
-    // terminal that is always a text field) brings the keyboard back, the
-    // way tapping a focused field does on a tablet. Taps on the keyboard
-    // itself, like the one that just hid it, don't count.
+    QObject::connect(&focus, &FocusWatcher::activeWindowTapped, [&] {
+        if (input.isTerminal())
+            settle.start(SettleMs);
+    });
+    QObject::connect(&touch, &TouchWatcher::touched, [&] {
+        gate.touchDown();
+        settle.stop();
+    });
     QObject::connect(&touch, &TouchWatcher::tapped, [&] {
         if (debug)
             qInfo("keyboardpop: tap, field focused: %d", input.fieldActive());
-        if (input.fieldActive() && !(hiddenAt.isValid() && hiddenAt.elapsed() < 600))
-            popUp("tap on focused field");
+        const bool onField = gate.tapped(clock.elapsed());
+        if (!input.fieldActive())
+            return;
+        if (onField)
+            settle.start(SettleMs);
+        // Terminals are a text field all over and don't answer taps.
+        else if (input.isTerminal())
+            focus.connected() ? focus.checkTap(placement.toScreen(touch.lastPosition())) : settle.start(SettleMs);
     });
     // A touchpad touched or a keyboard attached means the hardware keyboard
     // is being used.
