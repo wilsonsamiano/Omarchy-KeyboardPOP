@@ -10,7 +10,7 @@ use crate::panel::{Panel, Request, Size};
 use crate::personal::Personal;
 use crate::settings::Settings;
 use crate::system::{self, Waiting, asked_to_stop, debug, give_memory_back, home, user_folder};
-use crate::tapgate::{TapGate, quarter_turns, turned, turned_way};
+use crate::tapgate::{FieldChange, Next, TapGate, quarter_turns, turned, turned_way};
 use crate::taps::TouchModel;
 use crate::theme::Theme;
 use crate::touch::{self, TouchWatcher};
@@ -76,6 +76,7 @@ pub struct App {
     touch: TouchWatcher,
     focus: Option<FocusWatcher>,
     gate: TapGate,
+    change: FieldChange,
     /// The panel that the last finger landed on, on Hyprland: read when it lands, since the tap may close the panel. A
     /// panel opening or closing moves the focus, and a terminal or browser then reports a field nobody tapped.
     landed_on: Option<String>,
@@ -129,6 +130,7 @@ impl App {
             touch: TouchWatcher::new(),
             focus: FocusWatcher::new(),
             gate: TapGate::default(),
+            change: FieldChange::default(),
             landed_on: None,
             settle_at: None,
             hidden_at: None,
@@ -161,6 +163,7 @@ impl App {
 
     /// Asked for by hand: it starts from an empty, known text.
     fn show(&mut self) {
+        self.change.settled();
         if !self.window.visible() {
             self.typing.sink.reset_context();
             self.open();
@@ -169,6 +172,9 @@ impl App {
 
     /// A text field was tapped.
     fn pop_up(&mut self, why: &str) {
+        if self.change.settled() && self.window.visible() {
+            return self.next_field();
+        }
         if self.window.visible() || self.hidden_at.is_some_and(|at| self.now() - at < JUST_HIDDEN) {
             return;
         }
@@ -178,8 +184,19 @@ impl App {
         self.open();
     }
 
+    /// It is open, and another field has the focus now.
+    fn next_field(&mut self) {
+        if debug() {
+            eprintln!("keyboardpop: staying (next field)");
+        }
+        let now = self.now();
+        self.panel.cancel();
+        self.panel.open_field(&mut self.typing, now);
+    }
+
     fn hide(&mut self) {
         self.show_at_start = false;
+        self.change.settled();
         if !self.window.visible() {
             return;
         }
@@ -356,7 +373,11 @@ impl App {
             }
             input::Event::FieldDeactivated => {
                 self.gate.field_gone();
-                self.hide();
+                if self.window.visible() {
+                    self.change.field_gone(now);
+                } else {
+                    self.hide();
+                }
             }
             input::Event::ContextChanged => {
                 // A terminal's messages follow its output, not taps on it.
@@ -476,6 +497,7 @@ impl App {
                         eprintln!("keyboardpop: focus moved");
                     }
                     self.gate.focus_moved();
+                    self.change.focus_moved(self.now());
                     self.settle_at = None;
                 }
                 focus::Event::ActiveWindowTapped if self.typing.sink.is_terminal() => self.settle_at = Some(self.now() + SETTLE),
@@ -489,7 +511,7 @@ impl App {
     /// How long to wait for something to happen
     fn patience(&self) -> i32 {
         let now = self.now();
-        let mine = [self.settle_at, self.look_at, self.panel.next_time().filter(|_| self.window.visible())];
+        let mine = [self.settle_at, self.change.look_at, self.look_at, self.panel.next_time().filter(|_| self.window.visible())];
         let theirs = [self.touch.scan_at, self.typing.personal.save_at()].into_iter().flatten().map(|at| at.saturating_duration_since(Instant::now()).as_millis() as i64 + 1);
         let next = mine.into_iter().flatten().map(|at| at - now).chain(theirs).min();
         next.map_or(-1, |next| next.clamp(0, 3_600_000) as i32)
@@ -502,6 +524,15 @@ impl App {
         }
         if self.settle_at.take_if(|at| *at <= now).is_some() && self.typing.sink.field_active() {
             self.pop_up("field tapped");
+        }
+        match self.change.look(now, self.typing.sink.field_active(), self.touch.touched()) {
+            Some(Next::Stay) => self.next_field(),
+            Some(Next::Hide) => {
+                self.hide();
+                // Only a tap that puts the keyboard away must not bring it back.
+                self.hidden_at = None;
+            }
+            None => {}
         }
         if self.look_at.is_some_and(|at| at <= now) {
             self.look();

@@ -182,6 +182,11 @@ impl TouchWatcher {
         events
     }
 
+    /// A finger is on the touchscreen.
+    pub fn touched(&self) -> bool {
+        self.devices.iter().any(|device| !device.touchpad && device.finger.down.is_some())
+    }
+
     /// Where a finger is on the touchscreen right now. Unlike the positions that the desktop reports, this doesn't
     /// depend on where the keyboard's window is, so a drag that moves the window can follow the finger exactly.
     pub fn finger(&self) -> Option<Point> {

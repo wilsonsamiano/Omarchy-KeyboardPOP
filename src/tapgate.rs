@@ -73,6 +73,61 @@ impl TapGate {
     }
 }
 
+/// How long after a field lost the focus it is looked at whether another one has it, and how long one may take
+const NEXT_FIELD: i64 = 60;
+const NO_FIELD: i64 = 200;
+
+#[derive(Debug, PartialEq)]
+pub enum Next {
+    Stay,
+    Hide,
+}
+
+/// Decides what an open keyboard does when its field loses the focus. Going from one field to the next, such as from
+/// a name to the password, an app gives up the first one as the finger goes down. Hiding right then would move the
+/// window away under the finger, so the tap would miss. The keyboard waits a moment, and for the finger, and stays when
+/// another field of the same window has the focus.
+#[derive(Default)]
+pub struct FieldChange {
+    left: Option<i64>,
+    pub look_at: Option<i64>,
+    /// The focus last went to another window.
+    moved: Option<i64>,
+}
+
+impl FieldChange {
+    pub fn field_gone(&mut self, now: i64) {
+        (self.left, self.look_at) = (Some(now), Some(now + NEXT_FIELD));
+    }
+
+    pub fn focus_moved(&mut self, now: i64) {
+        self.moved = Some(now);
+    }
+
+    /// It was decided in another way: a field was tapped, or the keyboard was shown or put away. True when it was open.
+    pub fn settled(&mut self) -> bool {
+        self.look_at = None;
+        self.left.take().is_some()
+    }
+
+    pub fn look(&mut self, now: i64, field_active: bool, finger_down: bool) -> Option<Next> {
+        self.look_at.filter(|at| *at <= now)?;
+        let left = self.left?;
+        // The two come over different connections, so the news of the window can be a little ahead.
+        let other_window = self.moved.is_some_and(|moved| moved >= left - NEXT_FIELD);
+        let next = if field_active && !other_window {
+            Next::Stay
+        } else if finger_down || now - left < NO_FIELD {
+            self.look_at = Some(now + NEXT_FIELD);
+            return None;
+        } else {
+            Next::Hide
+        };
+        self.settled();
+        Some(next)
+    }
+}
+
 /// The screen's rotation as quarter turns, from what autorotate writes: 0-3 (Hyprland), or "normal", "90", "180",
 /// "270" (Wayfire)
 pub fn quarter_turns(text: &str) -> u32 {
@@ -145,6 +200,31 @@ mod tests {
         gate.touch_down();
         assert!(!gate.tapped(3000));
         assert!(gate.field_signal(3020) && !gate.answered_press());
+    }
+
+    #[test]
+    fn stays_open_from_one_field_to_the_next() {
+        // Another field of the window takes over.
+        let mut change = FieldChange::default();
+        change.focus_moved(100);
+        change.field_gone(1000);
+        assert_eq!(change.look(1010, true, true), None, "too early");
+        assert_eq!(change.look(1060, true, true), Some(Next::Stay));
+        assert_eq!((change.look_at, change.settled()), (None, false));
+        // None does: it goes, but not under a finger.
+        change.field_gone(2000);
+        assert_eq!(change.look(2060, false, false), None);
+        assert_eq!(change.look(2200, false, true), None);
+        assert_eq!(change.look(2260, false, false), Some(Next::Hide));
+        // A field of another window: only a tap on it keeps the keyboard, whichever news comes first.
+        for moved in [2990, 3010] {
+            change.field_gone(3000);
+            change.focus_moved(moved);
+            assert_eq!(change.look(3060, true, false), None);
+            assert_eq!(change.look(3200, true, false), Some(Next::Hide));
+        }
+        change.field_gone(4000);
+        assert!(change.settled() && change.look(4300, false, false).is_none());
     }
 
     #[test]
