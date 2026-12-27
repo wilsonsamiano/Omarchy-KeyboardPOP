@@ -21,6 +21,8 @@ pub struct FocusWatcher {
     received: Vec<u8>,
     focused: Option<f64>,
     tap: Point,
+    /// The program of the window with the focus
+    pub process: Option<u32>,
 }
 
 fn socket_path() -> Option<PathBuf> {
@@ -54,8 +56,9 @@ fn on_active_window(views: &[Json], at: Point) -> bool {
 impl FocusWatcher {
     pub fn new() -> Option<Self> {
         let socket = UnixStream::connect(socket_path()?).ok()?;
-        let mut watcher = Self { socket, received: Vec::new(), focused: None, tap: Point::default() };
+        let mut watcher = Self { socket, received: Vec::new(), focused: None, tap: Point::default(), process: None };
         watcher.send(r#"{"method":"window-rules/events/watch","data":{"events":["view-focused"]}}"#).ok()?;
+        watcher.send(r#"{"method":"window-rules/get-focused-view","data":{}}"#).ok()?;
         watcher.socket.set_nonblocking(true).ok()?;
         Some(watcher)
     }
@@ -99,9 +102,14 @@ impl FocusWatcher {
         if let Json::List(views) = message {
             return on_active_window(views, self.tap).then_some(Event::ActiveWindowTapped);
         }
+        let process = |view: Option<&Json>| view.and_then(|view| view.number("pid")).filter(|process| *process > 0.0).map(|process| process as u32);
+        if let Some(view) = message.get("info") {
+            self.process = process(Some(view));
+        }
         if message.text("event") != "view-focused" {
             return None;
         }
+        self.process = process(message.get("view"));
         // The same window can be reported again; that is not a move.
         let window = message.get("view").and_then(|view| view.number("id")).unwrap_or(-1.0);
         (self.focused.replace(window) != Some(window)).then_some(Event::Moved)
@@ -136,7 +144,7 @@ mod tests {
     fn reads_messages_in_parts() {
         let (here, mut there) = UnixStream::pair().unwrap();
         here.set_nonblocking(true).unwrap();
-        let mut watcher = FocusWatcher { socket: here, received: Vec::new(), focused: None, tap: Point::default() };
+        let mut watcher = FocusWatcher { socket: here, received: Vec::new(), focused: None, tap: Point::default(), process: None };
         let message = |id: u32| {
             let text = format!(r#"{{"event":"view-focused","view":{{"id":{id}}}}}"#);
             [&(text.len() as u32).to_le_bytes(), text.as_bytes()].concat()

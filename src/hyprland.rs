@@ -30,6 +30,11 @@ pub fn rounding() -> Option<f64> {
     ask("j/getoption decoration:rounding")?.number("int").filter(|radius| *radius >= 0.0)
 }
 
+/// The program of the window with the focus
+pub fn focused_process() -> Option<u32> {
+    ask("j/activewindow")?.number("pid").filter(|process| *process > 0.0).map(|process| process as u32)
+}
+
 /// A layer above the windows
 struct Layer {
     name: String,

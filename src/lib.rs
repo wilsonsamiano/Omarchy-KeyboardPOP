@@ -18,6 +18,7 @@ pub mod swipe;
 pub mod system;
 pub mod tapgate;
 pub mod taps;
+pub mod terminal;
 pub mod theme;
 pub mod touch;
 pub mod typing;

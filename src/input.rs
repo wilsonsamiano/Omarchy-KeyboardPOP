@@ -54,6 +54,9 @@ struct Field {
     before: Option<String>,
     hint: u32,
     purpose: u32,
+    /// The app has told what is in the field. Until then an empty text may only mean that it never does, like
+    /// terminals, and those don't delete text when asked to either: they need a real Backspace.
+    tells: bool,
 }
 
 impl Field {
@@ -81,6 +84,8 @@ pub struct Input {
     keys: Option<Keymap>,
     clock: Instant,
     last_key: Option<Instant>,
+    /// An AI is being written to in the terminal that has the focus.
+    pub chat: bool,
 }
 
 impl Input {
@@ -99,6 +104,7 @@ impl Input {
             keys: None,
             clock: Instant::now(),
             last_key: None,
+            chat: false,
         }
     }
 
@@ -177,6 +183,8 @@ impl Input {
         // The text and the kind are only sent when they change, so a `done` without them keeps what was known.
         let mut next = self.pending.clone();
         next.before = self.pending.before.take().or_else(|| self.field.before.take().filter(|_| next.active && was_active));
+        next.tells |= next.before.as_ref().is_some_and(|text| !text.is_empty());
+        self.pending.tells = next.tells;
         self.field = next;
         // Going from one window's field to another's, a desktop may activate the new one without deactivating the old.
         let activated = std::mem::take(&mut self.activated);
@@ -295,7 +303,7 @@ impl TextSink for Input {
         if characters == 0 || !self.ready() {
             return;
         }
-        match (self.committing(), &self.field.before) {
+        match (self.committing(), self.field.before.as_ref().filter(|_| self.field.tells)) {
             (Some(method), Some(before)) => {
                 // In bytes of UTF-8
                 let bytes = before.len() - without_last_signs(before, characters).len();
@@ -352,7 +360,7 @@ impl TextSink for Input {
     }
 
     fn text_before_cursor(&self) -> Option<String> {
-        self.committing().and_then(|_| self.field.before.clone()).or_else(|| self.shadow.clone())
+        self.committing().and_then(|_| self.field.before.clone().filter(|_| self.field.tells)).or_else(|| self.shadow.clone())
     }
 
     fn is_password(&self) -> bool {
@@ -364,11 +372,15 @@ impl TextSink for Input {
     }
 
     fn wants_auto_capitalization(&self) -> bool {
-        self.committing().is_none() || (self.field.is_plain() && self.field.hint & kind::LOWERCASE == 0)
+        self.committing().is_none() || if self.is_terminal() { self.chat } else { self.field.is_plain() && self.field.hint & kind::LOWERCASE == 0 }
     }
 
     fn wants_autocorrection(&self) -> bool {
-        self.committing().is_none() || (self.field.is_plain() && !self.is_password())
+        self.committing().is_none() || if self.is_terminal() { self.chat } else { self.field.is_plain() && !self.is_password() }
+    }
+
+    fn is_code(&self, before: &str) -> bool {
+        self.is_terminal() && (!self.chat || crate::terminal::is_code(before))
     }
 
     fn wants_learning(&self) -> bool {

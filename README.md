@@ -54,8 +54,12 @@ Setup > Language.
 - **The word before gets fixed too.** When the next word makes a typo in the
   word before clear ("I yell you"), both are fixed together ("I tell you").
   Delete right after puts both back, and the word is kept from then on. In
-  fields where Space never corrects (e-mail, web addresses, numbers,
-  terminals) the fix is only offered in the strip.
+  fields where Space never corrects (e-mail, web addresses, numbers) the fix
+  is only offered in the strip.
+- **Knows a chat from a command line.** In a terminal, typos are corrected
+  while you write to an AI (Claude Code, Codex, Gemini, Grok, agy and
+  others). Its commands and file names (`/model`, `@main.rs`) and everything
+  at a shell prompt stay exactly as typed.
 - **Private typing log (off by default).** `keyboardpop typing-log on` keeps
   where your taps and glides land, word by word, in a file on this computer,
   for tuning the keyboard to your hands. Password, PIN, e-mail, web address,

@@ -9,6 +9,8 @@ pub struct Field {
     pub text: String,
     pub secret: bool,
     pub no_autocorrect: bool,
+    /// A terminal: `Some(true)` with a chat in it
+    pub chat: Option<bool>,
     /// What the app says that is in the field, when it is late
     pub stale: Option<String>,
     pub combos: Vec<String>,
@@ -49,6 +51,9 @@ impl TextSink for Field {
     }
     fn wants_autocorrection(&self) -> bool {
         !self.secret && !self.no_autocorrect
+    }
+    fn is_code(&self, before: &str) -> bool {
+        self.chat.is_some_and(|chat| !chat || crate::terminal::is_code(before))
     }
     fn wants_learning(&self) -> bool {
         self.wants_autocorrection()
@@ -534,4 +539,19 @@ fn touch_model_learns() {
     }
     assert!(saves >= 3);
     assert_ne!(*kb.touch_model(), TouchModel::default());
+}
+
+#[test]
+fn a_chat_in_a_terminal_is_corrected_and_commands_are_not() {
+    let mut kb = Keyboard::lowercase();
+    kb.sink.chat = Some(true);
+    kb.write("i like teh sizes tbh ");
+    assert_eq!(kb.sink.text, "I like the sizes tbh ");
+    kb.sink.text.clear();
+    kb.write("/teh teh ");
+    assert_eq!(kb.sink.text.to_lowercase(), "/teh teh ");
+    kb.sink.chat = Some(false);
+    kb.sink.text.clear();
+    kb.write("grep i teh .  ");
+    assert_eq!(kb.sink.text.to_lowercase(), "grep i teh .  ");
 }

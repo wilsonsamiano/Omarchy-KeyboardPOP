@@ -203,7 +203,11 @@ impl Panel {
     pub fn up<S: TextSink>(&mut self, finger: i32, at: Point, now: i64, mirrored: bool, typing: &mut Typing<S>) -> Option<Request> {
         let (target, _) = self.touches.remove(&finger)?;
         match target {
-            Target::Keys => self.view.up(finger, at, now, typing),
+            Target::Keys => {
+                // Whoever types needs the suggestions, which are in the same place.
+                self.status.visible &= self.status.error;
+                self.view.up(finger, at, now, typing);
+            }
             Target::Handle => return Some(Request::DragEnd),
             // Lifting somewhere else does nothing.
             _ if self.target(at, mirrored, typing) != Some(target) => {}

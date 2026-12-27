@@ -44,6 +44,9 @@ pub trait TextSink {
     fn wants_auto_capitalization(&self) -> bool;
     /// False in password, e-mail, URL, number, and terminal fields: Space never replaces a word there.
     fn wants_autocorrection(&self) -> bool;
+    /// At a prompt for commands, and in commands and file names within a chat: every letter stays as typed. `before` is
+    /// what comes before the word.
+    fn is_code(&self, before: &str) -> bool;
     /// True only in ordinary text fields, where the private typing log may keep what was typed: never in
     /// password, PIN, e-mail, web address, phone, number, name, date or terminal fields, or when the kind
     /// of field isn't known
@@ -420,6 +423,12 @@ impl<S: TextSink> Typing<S> {
         }
     }
 
+    /// The word in progress, or the next one, is part of a command.
+    fn in_code(&self) -> bool {
+        let before = self.before().unwrap_or_default();
+        self.sink.is_code(without_last(&before, count(&self.typed)))
+    }
+
     fn field_word_before_cursor(&self) -> Option<String> {
         let text = self.before()?;
         Some(split_last_word(&text).1.to_string()).filter(|word| !word.is_empty())
@@ -756,6 +765,9 @@ impl<S: TextSink> Typing<S> {
     /// suggests what might be a typo. Returns the word as it now stands in the field.
     fn finish_word(&mut self) -> String {
         let word = self.typed.clone();
+        if self.in_code() {
+            return word;
+        }
         let lower = word.to_lowercase();
         let field_word = self.field_word_before_cursor();
         let whole_word = field_word.as_ref().is_none_or(|field| field.to_lowercase() == lower);
@@ -851,18 +863,20 @@ impl<S: TextSink> Typing<S> {
         } else {
             self.space_word = None;
             self.pending = None;
+            // `cd ..` keeps its space.
+            let code = self.in_code();
             if !self.typed.is_empty() && !self.password() && PUNCTUATION.contains(first) {
                 let committed = self.finish_word();
                 self.record_committed_word(&committed);
             }
             self.typed.clear();
-            if self.auto_spaced && single && PUNCTUATION.contains(first) {
+            if self.auto_spaced && single && !code && PUNCTUATION.contains(first) {
                 // "word " + "." reads "word. ": the space that a swipe or a pick added moves after the mark.
                 self.replace_before(1, &format!("{text} "));
             } else {
                 // A Space typed by hand before a closing mark goes too, as on PressPop: "word ," reads "word,".
                 let spaces = self.trailing_spaces();
-                if single && CLOSING_MARKS.contains(first) && !self.password() && spaces > 0 {
+                if single && !code && CLOSING_MARKS.contains(first) && !self.password() && spaces > 0 {
                     self.erase(spaces);
                 }
                 self.commit(text);
@@ -880,7 +894,7 @@ impl<S: TextSink> Typing<S> {
         let now = self.now();
         self.pending = None;
         // Double-tap Space ends the sentence.
-        if self.typed.is_empty() && now - self.last_space < 400 && !self.password() && ends_with_word_then_spaces(self.before().as_deref()) {
+        if self.typed.is_empty() && now - self.last_space < 400 && !self.password() && !self.in_code() && ends_with_word_then_spaces(self.before().as_deref()) {
             self.replace_before(self.trailing_spaces().max(1), ". ");
             self.last_space = NEVER;
             self.auto_spaced = true;

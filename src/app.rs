@@ -12,6 +12,7 @@ use crate::settings::Settings;
 use crate::system::{self, Waiting, asked_to_stop, debug, give_memory_back, home, user_folder};
 use crate::tapgate::{FieldChange, Next, TapGate, quarter_turns, turned, turned_way};
 use crate::taps::TouchModel;
+use crate::terminal;
 use crate::theme::Theme;
 use crate::touch::{self, TouchWatcher};
 use crate::typing::Typing;
@@ -222,8 +223,17 @@ impl App {
         self.window.resize(size);
     }
 
+    /// Whether the terminal with the focus has a chat in it, or commands. That changes when a program starts there.
+    fn look_at_terminal(&mut self) {
+        if self.typing.sink.is_terminal() {
+            let process = if let Some(focus) = &self.focus { focus.process } else { hyprland::focused_process() };
+            self.typing.sink.chat = process.is_some_and(terminal::chats);
+        }
+    }
+
     /// Follows the theme and the language of Omarchy, and Hyprland's corners.
     fn look(&mut self) {
+        self.look_at_terminal();
         self.theme.look();
         self.language.look();
         self.panel.follow_language(&self.language, &mut self.typing);
@@ -360,6 +370,7 @@ impl App {
         match event {
             input::Event::ModeChanged => self.show_mode(),
             input::Event::FieldActivated => {
+                self.look_at_terminal();
                 self.touch.scan_if_needed();
                 if debug() {
                     eprintln!("keyboardpop: field focused, touchscreen {}", if self.touch.available() { "watched" } else { "not readable" });
