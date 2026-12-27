@@ -2,10 +2,8 @@
 set -eu
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
-mkdir -p "$ROOT/build"
-cd "$ROOT/build"
+cd "$ROOT"
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
+cargo build --release --locked --offline
 
-qmake6 "$ROOT/keyboardpop.pro"
-make -j"$(nproc)"
-
-echo "Built $ROOT/build/keyboardpop"
+echo "Built $CARGO_TARGET_DIR/release/keyboardpop"

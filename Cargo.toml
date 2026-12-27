@@ -1,0 +1,21 @@
+[package]
+name = "keyboardpop"
+version = "0.1.0"
+edition = "2024"
+description = "Touch keyboard for Wayland with key popups, swipe typing, and suggestions"
+license = "MIT"
+build = "build.rs"
+publish = false
+
+# No outside crates, so it also builds without internet.
+[dependencies]
+
+[profile.release]
+opt-level = 2
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# The tests and the simulator go through thousands of words.
+[profile.test]
+opt-level = 2
