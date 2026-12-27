@@ -9,6 +9,7 @@ use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Duration;
 
 pub const DISPLAY: u32 = 1;
 pub const REGISTRY: u32 = 2;
@@ -80,6 +81,11 @@ impl Connection {
         let mut connection = Self { socket, received: Vec::new(), waiting: Vec::new(), next_id: REGISTRY + 1, free: Vec::new() };
         connection.send(DISPLAY, 1, &numbers(&[REGISTRY]));
         connection
+    }
+
+    /// receive() ends the connection after waiting this long.
+    pub fn give_up_after(&self, time: Duration) {
+        let _ = self.socket.set_read_timeout(Some(time));
     }
 
     pub fn new_id(&mut self) -> u32 {

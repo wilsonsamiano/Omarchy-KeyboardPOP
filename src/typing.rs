@@ -1230,6 +1230,11 @@ impl<S: TextSink> Typing<S> {
     }
 
     pub fn toggle_modifier(&mut self, modifier: u32) {
+        // Twice is the key by itself, which opens the menu of the desktop.
+        if modifier == SUPER && self.modifiers == SUPER {
+            self.modifiers = 0;
+            return self.control_key("Super_L");
+        }
         self.modifiers ^= modifier;
     }
 

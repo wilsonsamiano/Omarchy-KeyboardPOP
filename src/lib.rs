@@ -14,6 +14,7 @@ pub mod pairs;
 pub mod panel;
 pub mod personal;
 pub mod settings;
+pub mod shortcut;
 pub mod swipe;
 pub mod system;
 pub mod tapgate;

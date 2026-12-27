@@ -135,6 +135,9 @@ fn latched_modifiers_send_shortcuts() {
     assert_eq!(kb.text(), "hix");
     kb.toggle_modifier(SUPER);
     kb.space();
+    kb.toggle_modifier(SUPER);
+    kb.toggle_modifier(SUPER); // the key by itself
+    assert_eq!((kb.sink.combos.pop().as_deref(), kb.modifiers()), (Some("0+Super_L"), 0));
     kb.toggle_modifier(ALT);
     kb.toggle_modifier(ALT); // tapped twice: off
     kb.enter();

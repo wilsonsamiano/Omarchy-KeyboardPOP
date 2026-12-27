@@ -6,8 +6,9 @@
 
 use crate::draw::without_last_signs;
 use crate::keymap::{self, Keymap, Keysym, symbol_of};
+use crate::shortcut;
 use crate::system::memory_file;
-use crate::typing::{CONTROL, Key, TextSink};
+use crate::typing::{ALT, CONTROL, Key, SUPER, TextSink};
 use crate::wayland::{Desktop, Offers, Reader, numbers, text};
 use std::io::Write;
 use std::os::fd::AsRawFd;
@@ -353,7 +354,12 @@ impl TextSink for Input {
 
     fn send_combo(&mut self, key: &str, modifiers: u32) {
         if let Some(symbol) = symbol_of(key).filter(|_| self.ready()) {
-            self.press(symbol, modifiers);
+            // These are for the desktop, not for the app.
+            let desktop = modifiers & SUPER != 0 || key == "Super_L" || (key == "Tab" && modifiers & ALT != 0);
+            let place = self.keys.as_ref().filter(|_| desktop).and_then(|keys| Some((keys, keys.place(symbol)?)));
+            if place.and_then(|(keys, place)| shortcut::press(keys, place.code, modifiers)).is_none() {
+                self.press(symbol, modifiers);
+            }
             // A shortcut or a cursor key can change the text anywhere.
             self.lose_track();
         }
