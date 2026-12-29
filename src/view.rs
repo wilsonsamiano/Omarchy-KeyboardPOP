@@ -24,10 +24,17 @@ const MOST_WIDTH: f64 = 960.0;
 /// The control row (first) is slimmer than the typing rows.
 const CONTROL_ROW: f64 = 0.72;
 
+/// Columns and rows of the number pad
+const PAD: (f64, f64) = (7.0, 4.0);
 const LONG_PRESS: i64 = 500;
 const SPACE_HOLD: i64 = 400;
 const FIRST_REPEAT: i64 = 450;
 const NEXT_REPEAT: i64 = 60;
+
+/// How high the square keys of the number pad are together, where they take all of this width
+pub fn number_pad_height(width: f64) -> f64 {
+    ((width - GAP * 2.0) / PAD.0 * PAD.1 + GAP).floor()
+}
 
 const EMOJI: [&str; 30] = [
     "😀", "😂", "😍", "🥰", "😎", "🤔", "😢", "😡", "👍", "👏", "❤️", "🔥", "💯", "🎉", "🙏", "🙌", "⭐", "🌙", "☀️", "🎂", "🍕", "🚗", "🏠", "⚽", "🎵",
@@ -210,19 +217,29 @@ impl View {
         let space = |weight| key(&self.space, Space, weight);
         let (dot, abc) = (key(".", Char, 1.0), page("ABC", Page::Letters, 1.5));
         let with_ends = |first: Key, middle: Vec<Key>| [vec![first], middle, vec![delete.clone()]].concat();
-        // The control row, on every page, for driving the computer: menus and prompts need Escape, Tab, and the
-        // arrows, and shortcuts need Ctrl, Alt, and Super.
-        let mut rows = vec![vec![
-            key("esc", Control("Escape"), 1.0),
-            key("tab", Control("Tab"), 1.0),
-            key("ctrl", Modifier(CONTROL), 1.0),
-            key("alt", Modifier(ALT), 1.0),
-            key("❖", Modifier(SUPER), 1.0),
-            key("←", Control("Left"), 1.0),
-            key("↑", Control("Up"), 1.0),
-            key("↓", Control("Down"), 1.0),
-            key("→", Control("Right"), 1.0),
-        ]];
+        // On every page, for driving the computer: menus and prompts need Escape, Tab, and the arrows, and shortcuts
+        // need Ctrl, Alt, and Super.
+        let control = |label: &str, name| key(label, Control(name), 1.0);
+        let modifier = |label: &str, which| key(label, Modifier(which), 1.0);
+        let (escape, tab) = (control("esc", "Escape"), control("tab", "Tab"));
+        let (ctrl, alt, super_key) = (modifier("ctrl", CONTROL), modifier("alt", ALT), modifier("❖", SUPER));
+        let (left, up, down, right) = (control("←", "Left"), control("↑", "Up"), control("↓", "Down"), control("→", "Right"));
+        if self.page == Page::Numpad {
+            // Squares, with the digits where the lock screen has them, so that fingers find a PIN without looking.
+            // The other keys are beside them, which leaves the digits all of the height.
+            let row = |before: [Key; 2], middle: &str, after: [Key; 2]| {
+                let mut row = [&before[..], &each(middle), &after[..]].concat();
+                row.iter_mut().for_each(|key| key.weight = 1.0);
+                row
+            };
+            return vec![
+                row([escape, abc], "123", [delete, up]),
+                row([tab, page("123", Page::Numbers, 1.0)], "456", [dot, down]),
+                row([ctrl, super_key], "789", [key(",", Char, 1.0), left]),
+                row([alt, key("␣", Space, 1.0)], "*0#", [enter, right]),
+            ];
+        }
+        let mut rows = vec![vec![escape, tab, ctrl, alt, super_key, left, up, down, right]];
         rows.extend(match self.page {
             Page::Letters => vec![
                 letters("qwertyuiop"),
@@ -242,9 +259,7 @@ impl View {
                 with_ends(page("123", Page::Numbers, 1.5), each(".,?!'")),
                 vec![abc, emoji, space(4.0), dot, enter],
             ],
-            Page::Numpad => {
-                vec![each("123"), each("456"), each("789"), each("*0#"), vec![page("123", Page::Numbers, 1.5), abc, space(2.0), delete, dot, enter]]
-            }
+            Page::Numpad => vec![],
             Page::Emoji => vec![keys(&EMOJI[..10]), keys(&EMOJI[10..20]), keys(&EMOJI[20..]), vec![abc, space(3.8), delete, dot, enter]],
         });
         rows
@@ -260,15 +275,22 @@ impl View {
         if width <= 0.0 || height <= 0.0 {
             return self.cancel();
         }
-        let row_height = (height - GAP * (rows.len() as f64 + 1.0)) / (rows.len() as f64 - 1.0 + CONTROL_ROW);
+        let first = if self.page == Page::Numpad { 1.0 } else { CONTROL_ROW };
+        let row_height = (height - GAP * (rows.len() as f64 + 1.0)) / (rows.len() as f64 - 1.0 + first);
+        let pad = self.page == Page::Numpad;
+        let row_height = if pad { row_height.min((width - GAP * 2.0) / PAD.0 - GAP) } else { row_height };
         let mut top = self.keys_top + GAP;
         for (i, row) in rows.into_iter().enumerate() {
-            let this_height = if i == 0 { row_height * CONTROL_ROW } else { row_height };
+            let this_height = if i == 0 { row_height * first } else { row_height };
             let total: f64 = row.iter().map(|key| key.weight).sum();
-            // The home row sits in a little, like a real keyboard's.
-            let inset = self.page == Page::Letters && i == 2;
-            let row_width = (width - GAP * 2.0) * if inset { 0.9 } else { 1.0 };
-            let mut left = offset + GAP + if inset { (width - row_width) / 2.0 - GAP } else { 0.0 };
+            // The home row sits in a little, like a real keyboard's. The number pad's keys are as wide as they are high.
+            let full = width - GAP * 2.0;
+            let row_width = match self.page {
+                Page::Letters if i == 2 => full * 0.9,
+                Page::Numpad => (row_height + GAP) * total,
+                _ => full,
+            };
+            let mut left = offset + GAP + (full - row_width) / 2.0;
             for mut key in row {
                 let key_width = row_width * key.weight / total - GAP;
                 key.area = rect(left, top, key_width, this_height);

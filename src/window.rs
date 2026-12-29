@@ -86,6 +86,7 @@ pub struct Window {
     scale: u32,
     surface: Option<Surface>,
     pub size: Size,
+    number_pad: bool,
     /// How far a floating keyboard is from the left and from the bottom
     pub offset: (f64, f64),
     /// It has been dragged somewhere.
@@ -106,6 +107,7 @@ impl Window {
             scale: 120,
             surface: None,
             size,
+            number_pad: false,
             offset: offset.unwrap_or((0.0, 24.0)),
             placed: offset.is_some(),
         }
@@ -179,7 +181,7 @@ impl Window {
 
     /// Width and height that it should have
     pub fn wanted(&self) -> (f64, f64) {
-        self.size.on(self.screen())
+        self.size.on(self.screen(), self.number_pad)
     }
 
     pub fn show(&mut self) {
@@ -259,6 +261,18 @@ impl Window {
         }
     }
 
+    /// The number pad may need another height.
+    pub fn set_number_pad(&mut self, open: bool) {
+        let before = self.wanted();
+        self.number_pad = open;
+        if self.wanted() != before {
+            if let Some(surface) = &mut self.surface {
+                surface.size = None;
+            }
+            self.settle();
+        }
+    }
+
     /// Becomes another kind of keyboard. There is no picture until the desktop has agreed to the size.
     pub fn resize(&mut self, size: Size) {
         if size != self.size {
@@ -319,7 +333,7 @@ impl Window {
                 return Some(Some(Event::Closed));
             }
             let (serial, width, height) = (content.number()?, content.number()?, content.number()?);
-            let (wide, high) = self.size.on(self.outputs.first().and_then(|output| output.size).unwrap_or((1280.0, 800.0)));
+            let (wide, high) = self.size.on(self.outputs.first().and_then(|output| output.size).unwrap_or((1280.0, 800.0)), self.number_pad);
             let or = |given: u32, wanted: f64| if given == 0 { wanted } else { f64::from(given) };
             surface.size = Some((or(width, wide), or(height, high)));
             self.send(object, 6, &numbers(&[serial])); // ack_configure

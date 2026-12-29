@@ -6,7 +6,7 @@ use crate::geometry::{Point, Rect, point, rect};
 use crate::language::{Language, SPACE};
 use crate::theme::Theme;
 use crate::typing::{TextSink, Typing};
-use crate::view::{Page, View};
+use crate::view::{Page, View, number_pad_height};
 use std::collections::BTreeMap;
 
 const STRIP: f64 = 44.0;
@@ -46,13 +46,16 @@ impl Size {
 
     /// Width and height on a screen of this size. Docked it stays compact so that the space above it still fits apps
     /// with a tall minimum height (Grok Bot won't go under 562; on a screen of 864 this leaves 565 for windows).
-    pub fn on(self, screen: (f64, f64)) -> (f64, f64) {
+    /// With the number pad even the smallest one is as tall as the floating one: a PIN is typed without looking.
+    pub fn on(self, screen: (f64, f64), number_pad: bool) -> (f64, f64) {
         let (width, part) = match self {
             Size::Docked => (screen.0, 0.94),
             Size::Floating => ((screen.0 - 24.0).min(700.0), 1.015),
-            Size::Micro => ((screen.0 - 24.0).min(420.0), 0.6),
+            Size::Micro => ((screen.0 - 24.0).min(420.0), if number_pad { 1.015 } else { 0.6 }),
         };
-        (width, self.handle() + STRIP + ((screen.1 * 0.25).clamp(170.0, 260.0) * part).round())
+        let keys = (screen.1 * 0.25).clamp(170.0, 260.0) * part;
+        let keys = if number_pad && self == Size::Micro { keys.min(number_pad_height(width)) } else { keys };
+        (width, self.handle() + STRIP + keys.round())
     }
 }
 
@@ -346,11 +349,13 @@ mod tests {
     #[test]
     fn has_the_sizes_it_always_had() {
         let landscape = (1280.0, 853.0);
-        assert_eq!(Size::Docked.on(landscape), (1280.0, 44.0 + 200.0));
-        assert_eq!(Size::Floating.on(landscape), (700.0, 36.0 + 44.0 + 216.0));
-        assert_eq!(Size::Micro.on(landscape), (420.0, 36.0 + 44.0 + 128.0));
-        assert_eq!(Size::Docked.on((853.0, 1280.0)), (853.0, 44.0 + 244.0));
-        assert_eq!(Size::Floating.on((400.0, 300.0)), (376.0, 80.0 + 173.0));
+        assert_eq!(Size::Docked.on(landscape, false), (1280.0, 44.0 + 200.0));
+        assert_eq!(Size::Floating.on(landscape, false), (700.0, 36.0 + 44.0 + 216.0));
+        assert_eq!(Size::Micro.on(landscape, false), (420.0, 36.0 + 44.0 + 128.0));
+        assert_eq!(Size::Micro.on(landscape, true), (420.0, 36.0 + 44.0 + 216.0));
+        assert_eq!(Size::Micro.on((853.0, 1280.0), true), (420.0, 36.0 + 44.0 + 239.0));
+        assert_eq!(Size::Docked.on((853.0, 1280.0), false), (853.0, 44.0 + 244.0));
+        assert_eq!(Size::Floating.on((400.0, 300.0), false), (376.0, 80.0 + 173.0));
     }
 
     fn tap(panel: &mut Panel, at: Point, now: i64, typing: &mut Typing<crate::typing::tests::Field>) -> Option<Request> {

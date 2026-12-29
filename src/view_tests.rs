@@ -71,16 +71,37 @@ impl Hands {
 }
 
 #[test]
-fn every_page_has_the_control_row() {
+fn every_page_has_the_control_keys() {
     let mut hands = Hands::new(1200.0, 300.0);
     for page in [Page::Letters, Page::Numbers, Page::Symbols, Page::Emoji, Page::Numpad] {
         hands.view.set_page(page, &mut hands.kb.typing);
         let keys = &hands.view.keys;
-        let names: Vec<_> = keys.iter().filter_map(|key| if let Action::Control(name) = key.action { Some(name) } else { None }).collect();
-        assert_eq!(names, ["Escape", "Tab", "Left", "Up", "Down", "Right"]);
+        let mut names: Vec<_> = keys.iter().filter_map(|key| if let Action::Control(name) = key.action { Some(name) } else { None }).collect();
+        names.sort();
+        assert_eq!(names, ["Down", "Escape", "Left", "Right", "Tab", "Up"]);
         assert_eq!(keys[0].action, Action::Control("Escape"));
         assert!(keys.iter().all(|key| key.area.x >= 120.0 && key.area.right() <= 1080.0 && key.area.bottom() <= 300.0), "in the middle");
         assert!(keys.windows(2).all(|pair| !pair[0].area.overlaps(pair[1].area)));
+    }
+}
+
+#[test]
+fn the_number_pad_has_square_keys_in_the_middle() {
+    for (width, height) in [(1200.0, 300.0), (853.0, 300.0), (420.0, 216.0), (420.0, 239.0), (420.0, 260.0)] {
+        let mut hands = Hands::new(width, height);
+        hands.view.set_page(Page::Numpad, &mut hands.kb.typing);
+        assert_eq!(hands.view.keys.len(), 28);
+        for key in &hands.view.keys {
+            assert!(key.area.height > 40.0, "large enough to hit without looking");
+            assert!((key.area.width - key.area.height).abs() < 0.01, "{} on {width}: {:?}", key.label, key.area);
+        }
+        assert!((hands.at("5").x - width / 2.0).abs() < GAP && hands.at("0").x == hands.at("5").x);
+        // As on the lock screen: 1 at the top left, 0 below 8
+        assert!(hands.at("1").y < hands.at("4").y && hands.at("4").y < hands.at("7").y && hands.at("7").y < hands.at("0").y);
+        for digit in ["2", "5", "8", "0"] {
+            hands.tap(digit);
+        }
+        assert_eq!(hands.text(), "2580");
     }
 }
 

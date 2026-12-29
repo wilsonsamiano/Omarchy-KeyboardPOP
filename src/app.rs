@@ -16,6 +16,7 @@ use crate::terminal;
 use crate::theme::Theme;
 use crate::touch::{self, TouchWatcher};
 use crate::typing::Typing;
+use crate::view::Page;
 use crate::wayland::{Connection, DISPLAY, Desktop, Offers, REGISTRY, Reader, numbers};
 use crate::window::{self, Window};
 use std::cell::RefCell;
@@ -568,6 +569,7 @@ impl App {
     }
 
     fn draw(&mut self) {
+        self.window.set_number_pad(self.panel.view.page == Page::Numpad);
         let Some((width, height)) = self.window.agreed().filter(|_| self.window.can_draw()) else { return };
         self.panel.resize(self.window.size, width, height, &mut self.typing);
         let parts = self.panel.parts(&self.theme, &self.language, &self.typing);
