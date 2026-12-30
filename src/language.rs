@@ -4,7 +4,6 @@ use crate::json::Json;
 use std::fs;
 use std::path::PathBuf;
 
-pub const OPENS_BY_ITSELF: &str = "KeyboardPOP opens by itself when you tap a text field.";
 pub const VIRTUAL_KEYBOARD: &str = "Typing into the focused window. Another input method (like fcitx5) is running, so KeyboardPOP can't open by itself on text fields.";
 pub const CAN_NOT_TYPE: &str = "This compositor has no virtual keyboard support, so KeyboardPOP can't type.";
 pub const SPACE: &str = "space";
@@ -69,7 +68,7 @@ mod tests {
     fn every_text_is_in_every_language() {
         for (code, texts) in TEXTS {
             let texts = Json::parse(texts).unwrap();
-            for english in [OPENS_BY_ITSELF, VIRTUAL_KEYBOARD, CAN_NOT_TYPE, SPACE] {
+            for english in [VIRTUAL_KEYBOARD, CAN_NOT_TYPE, SPACE] {
                 // The one of a region only has what is different there.
                 assert!(code.contains('-') || !texts.text(english).is_empty(), "{code}: {english}");
             }

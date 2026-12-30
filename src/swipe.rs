@@ -135,8 +135,12 @@ fn key_pitch(centers: &[(char, Point)], otherwise: f64) -> (f64, f64) {
         .iter()
         .filter(|row| row.1.len() >= 2)
         .map(|row| {
-            let (left, right) = ends(&row.1);
-            (right - left) / (row.1.len() - 1) as f64
+            // The usual step, as a split keyboard has one large gap
+            let mut row = row.1.clone();
+            row.sort_by(f64::total_cmp);
+            let mut steps: Vec<f64> = row.windows(2).map(|pair| pair[1] - pair[0]).collect();
+            steps.sort_by(f64::total_cmp);
+            steps[steps.len() / 2]
         })
         .collect();
     across.sort_by(f64::total_cmp);

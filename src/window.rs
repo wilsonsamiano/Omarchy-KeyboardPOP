@@ -232,7 +232,7 @@ impl Window {
         let (width, height) = self.wanted();
         let screen = self.screen();
         // A saved place is left alone until the screen's size is known.
-        if self.size != Size::Docked && (!self.placed || self.outputs.first().is_some_and(|output| output.size.is_some())) {
+        if self.size.floats() && (!self.placed || self.outputs.first().is_some_and(|output| output.size.is_some())) {
             let (most_left, most_up) = ((screen.0 - width).max(0.0), (screen.1 - height - 2.0 * EDGE_RESERVE).max(0.0));
             // Until it is dragged somewhere, it is in the middle at the bottom.
             let (left, up) = if self.placed { self.offset } else { ((most_left / 2.0).floor(), 0.0) };
@@ -244,7 +244,7 @@ impl Window {
         // The edges that it is at (2: bottom, 4: left, 8: right), its margins (top, right, bottom, left), and the room
         // that windows leave for it
         let (size, edges, margins, room) = match self.size {
-            Size::Docked => ((0.0, height), 2 | 4 | 8, [0.0; 4], height),
+            Size::Docked | Size::Split => ((0.0, height), 2 | 4 | 8, [0.0; 4], height),
             _ => ((width, height), 2 | 4, [0.0, 0.0, self.offset.1, self.offset.0], 0.0),
         };
         self.send(layer, 0, &numbers(&[size.0 as u32, size.1 as u32]));
@@ -275,8 +275,10 @@ impl Window {
 
     /// Becomes another kind of keyboard. There is no picture until the desktop has agreed to the size.
     pub fn resize(&mut self, size: Size) {
-        if size != self.size {
-            self.size = size;
+        let before = (self.wanted(), self.size.floats());
+        self.size = size;
+        // The desktop has nothing to say about the same size at the same place, so don't wait for it.
+        if (self.wanted(), size.floats()) != before {
             if let Some(surface) = &mut self.surface {
                 surface.size = None;
             }

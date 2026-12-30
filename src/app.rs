@@ -5,7 +5,7 @@ use crate::focus::{self, FocusWatcher};
 use crate::geometry::Point;
 use crate::hyprland;
 use crate::input::{self, Input, Mode};
-use crate::language::{CAN_NOT_TYPE, Language, OPENS_BY_ITSELF, VIRTUAL_KEYBOARD};
+use crate::language::{CAN_NOT_TYPE, Language, VIRTUAL_KEYBOARD};
 use crate::panel::{Panel, Request, Size};
 use crate::personal::Personal;
 use crate::settings::Settings;
@@ -99,6 +99,7 @@ impl App {
         let desktop: Desktop = Rc::new(RefCell::new(connection));
         let settings = settings();
         let size = match (settings.on("floating"), settings.on("micro")) {
+            (false, _) if settings.on("split") => Size::Split,
             (false, _) => Size::Docked,
             (_, false) => Size::Floating,
             _ => Size::Micro,
@@ -117,7 +118,7 @@ impl App {
         let style = settings.text("style").unwrap_or_default();
         Some(Self {
             window: Window::new(desktop.clone(), size, offset),
-            theme: Theme::new(user_folder("XDG_STATE_HOME", ".local/state").join("omarchy/current/theme/colors.toml"), &style),
+            theme: Theme::new(vec![home(".config/ashlar/colors.toml"), user_folder("XDG_STATE_HOME", ".local/state").join("omarchy/current/theme/colors.toml")], &style),
             language: Language::new(home(".config/omarchy/language")),
             panel: Panel::new(size),
             desktop,
@@ -218,7 +219,8 @@ impl App {
     }
 
     fn resize(&mut self, size: Size) {
-        self.settings.set("floating", if size == Size::Docked { "false" } else { "true" });
+        self.settings.set("floating", if size.floats() { "true" } else { "false" });
+        self.settings.set("split", if size == Size::Split { "true" } else { "false" });
         self.settings.set("micro", if size == Size::Micro { "true" } else { "false" });
         self.typing.keyboard_size = size.name();
         self.window.resize(size);
@@ -256,6 +258,7 @@ impl App {
             ("float", _) => self.resize(Size::Floating),
             ("micro", _) => self.resize(Size::Micro),
             ("dock", _) => self.resize(Size::Docked),
+            ("split", _) => self.resize(Size::Split),
             ("typing-log", on @ ("on" | "off")) => {
                 self.settings.set("typingLog", if on == "on" { "true" } else { "false" });
                 self.typing.set_typing_log((on == "on").then(typing_log_file));
@@ -355,7 +358,7 @@ impl App {
     fn show_mode(&mut self) {
         let (text, error) = match self.typing.sink.mode {
             Mode::Connecting => return,
-            Mode::InputMethod => (OPENS_BY_ITSELF, false),
+            Mode::InputMethod => ("", false),
             Mode::VirtualKeyboard => (VIRTUAL_KEYBOARD, false),
             Mode::Unavailable => (CAN_NOT_TYPE, true),
         };
@@ -448,7 +451,7 @@ impl App {
 
     fn end_drag(&mut self) {
         self.finger_drag = None;
-        if self.window.placed && self.window.size != Size::Docked {
+        if self.window.placed && self.window.size.floats() {
             self.settings.set("floatLeft", &self.window.offset.0.to_string());
             self.settings.set("floatBottom", &self.window.offset.1.to_string());
         }

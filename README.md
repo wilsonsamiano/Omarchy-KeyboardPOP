@@ -33,20 +33,26 @@ Setup > Language.
   down moves lines).
 - **Double-tap Shift** for caps lock. **Double-tap Space** for `. `.
 - **Delete** repeats while held; swipe left off it to delete a word.
-- **Control row** on every page, for driving the computer by touch: `esc`,
+- **Control keys** on every page, for driving the computer by touch: `esc`,
   `tab`, the arrows, and `ctrl`, `alt`, and `❖` (Super). The modifiers
   latch: tap `❖` then Space for the Omarchy menu, `ctrl` then `c` to copy.
 - **Pages:** letters, numbers, symbols, 30 emoji, and a phone-style number
   pad.
-- **Languages:** tap **EN** in the strip to cycle English, Tagalog, and
-  Spanish dictionaries.
+- **Languages:** tap **EN** in the strip (on a floating card: among the
+  numbers) to cycle English, Tagalog, and Spanish dictionaries.
 - **Omarchy colors.** The keys, strip, and labels take their colors from the
   current Omarchy theme and change with it; `keyboardpop style classic` brings
   back the dark grey look.
-- **Three sizes.** Docked across the bottom; floating as a smaller card you
-  drag anywhere by the handle on top (windows stay full size under it, and
-  it remembers where it was); or micro, a much smaller floating card meant
-  mainly for gliding. The button beside the chevron steps through them.
+- **Four sizes.** Docked across the whole width of the screen, laid out like
+  a real keyboard with the control keys at the sides; split, with a half for
+  each thumb and digits and arrows between them; floating as a smaller card
+  you drag anywhere by its top bar, also by a word on it (windows stay full
+  size under it, and it remembers where it was); or micro, a much smaller
+  floating card meant mainly for gliding. The button beside the chevron steps
+  through them. Upright there is no split one, and docked has a row of control
+  keys instead.
+- **AshlarOS colors.** There the colors come from `~/.config/ashlar/colors.toml`,
+  which can name every part of the keyboard and how solid it is.
 - **Word pairs.** Space, glides and the next-word strip weigh which word
   usually comes after the one before ("tell you", "the united states"),
   from KeyboardPOP's phrase model, pairs from books, and the pairs you type

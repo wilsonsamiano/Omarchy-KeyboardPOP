@@ -113,7 +113,7 @@ impl Pen {
             cairo_surface_destroy(surface);
             cairo_scale(cairo, scale, scale);
             let layout = pango_cairo_create_layout(cairo);
-            let font = pango_font_description_from_string(c"Sans".as_ptr());
+            let font = pango_font_description_from_string(c"Adwaita Sans,Inter,Sans".as_ptr());
             Self { cairo, layout, font }
         }
     }

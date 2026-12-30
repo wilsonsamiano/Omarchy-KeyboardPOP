@@ -22,6 +22,7 @@ Commands:
   float    Float the keyboard as a card you can drag around
   micro    Float it as a much smaller card, mainly for gliding
   dock     Dock the keyboard across the bottom of the screen
+  split    The same, with a half for each thumb at the sides
   style omarchy|classic  Colors from the Omarchy theme (default), or KeyboardPOP's dark grey
   import <file>  Merge a SafePop/PressPop personal dictionary backup
   export <file>  Save the personal dictionary as a backup
@@ -33,8 +34,8 @@ Commands:
 
 /// `physical-key` is sent by the Hyprland config when a key is pressed while the keyboard shows, so a hardware keyboard
 /// puts it away.
-const COMMANDS: [&str; 13] =
-    ["toggle", "show", "hide", "quit", "import", "export", "physical-key", "float", "micro", "dock", "style", "typing-log", "export-swipes"];
+const COMMANDS: [&str; 14] =
+    ["toggle", "show", "hide", "quit", "import", "export", "physical-key", "float", "micro", "dock", "split", "style", "typing-log", "export-swipes"];
 
 fn failed(text: &str) -> ExitCode {
     eprintln!("keyboardpop {text}");

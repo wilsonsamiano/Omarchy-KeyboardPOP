@@ -18,7 +18,7 @@ impl Hands {
     }
 
     fn at(&self, label: &str) -> Point {
-        let key = self.view.keys.iter().find(|key| key.label.to_lowercase() == label || key.action == Action::Control(if label == "←" { "Left" } else { "" }));
+        let key = self.view.keys.iter().find(|key| key.label.to_lowercase() == label || key.action == Action::Control(match label { "←" => "Left", "↑" => "Up", "↓" => "Down", _ => "" }));
         key.unwrap_or_else(|| panic!("no key {label}")).area.center()
     }
 
@@ -259,7 +259,7 @@ fn tells_the_typing_part_where_the_letters_are() {
 #[test]
 fn draws_no_key_twice() {
     let mut hands = Hands::new(1200.0, 300.0);
-    let palette = crate::theme::Theme::new("/nowhere".into(), "classic").palette;
+    let palette = crate::theme::Theme::new(vec!["/nowhere".into()], "classic").palette;
     let before = hands.view.parts(&palette, 0.0, &hands.kb.typing);
     assert_eq!(before.len(), hands.view.keys.len());
     let at = hands.at("e");
@@ -280,13 +280,14 @@ fn normal(random: &mut Random) -> f64 {
 }
 
 /// Percent of `count` glides that give their word, on a view of this size: of the most common words, or of `only`.
-fn glide_accuracy(width: f64, height: f64, count: usize, only: Option<&str>) -> f64 {
+fn glide_accuracy(layout: Layout, width: f64, height: f64, count: usize, only: Option<&str>) -> f64 {
     const SIGMA: f64 = 0.3;
-    let hands = Hands::new(width, height);
+    let mut hands = Hands::new(width, height);
+    hands.view.set_layout(layout, &mut hands.kb.typing);
     let mut trace = Trace { centers: hands.view.letters().map(|(letter, area)| (letter, area.center())).collect(), ..Trace::default() };
     trace.key_width = hands.view.letters().map(|(_, area)| area.width.min(area.height)).fold(0.0, |_, size| size);
     let center = |letter: char| trace.centers.iter().find(|key| key.0 == letter).unwrap().1;
-    let (w, h) = ((center('p').x - center('q').x) / 9.0, center('a').y - center('q').y);
+    let (w, h) = (center('w').x - center('q').x, center('a').y - center('q').y);
     let mut random = Random(42);
     let dictionary = &hands.kb.typing.dictionary;
     let words: Vec<&str> = only.map_or_else(|| dictionary.swipe_words().map(|word| word.0).collect(), |word| vec![word; count]);
@@ -343,15 +344,64 @@ fn glide_accuracy(width: f64, height: f64, count: usize, only: Option<&str>) -> 
 
 #[test]
 fn glides_land_on_every_size() {
-    for (what, width, height, only, least) in [
-        ("phone", 400.0, 220.0, None, 88.0),
-        ("tablet", 1200.0, 300.0, None, 88.0),
-        ("micro", 420.0, 130.0, None, 85.0),
-        ("swipe", 1200.0, 300.0, Some("swipe"), 80.0),
-        ("works", 1200.0, 300.0, Some("works"), 80.0),
+    for (what, layout, width, height, only, least) in [
+        ("phone", Layout::Phone, 400.0, 220.0, None, 88.0),
+        ("tablet", Layout::Phone, 1200.0, 300.0, None, 88.0),
+        ("micro", Layout::Phone, 420.0, 130.0, None, 85.0),
+        ("wide", Layout::Wide, 1280.0, 235.0, None, 88.0),
+        ("split", Layout::Split, 1280.0, 235.0, None, 85.0),
+        ("swipe", Layout::Phone, 1200.0, 300.0, Some("swipe"), 80.0),
+        ("works", Layout::Phone, 1200.0, 300.0, Some("works"), 80.0),
     ] {
-        let found = glide_accuracy(width, height, if only.is_some() { 50 } else { 300 }, only);
+        let found = glide_accuracy(layout, width, height, if only.is_some() { 50 } else { 300 }, only);
         eprintln!("glide accuracy: {what} {found:.1} %");
         assert!(found >= least, "{what}: {found}");
     }
+}
+
+#[test]
+fn the_wide_layouts_reach_from_edge_to_edge() {
+    for layout in [Layout::Wide, Layout::Split] {
+        let mut hands = Hands::new(1280.0, 235.0);
+        hands.view.set_layout(layout, &mut hands.kb.typing);
+        for page in [Page::Letters, Page::Numbers, Page::Symbols, Page::Emoji] {
+            hands.view.set_page(page, &mut hands.kb.typing);
+            let keys = &hands.view.keys;
+            let edges = keys.iter().fold((9999.0_f64, 0.0_f64), |edges, key| (edges.0.min(key.area.x), edges.1.max(key.area.right())));
+            assert!((edges.0 - GAP).abs() < 0.01 && (edges.1 - 1280.0 + GAP).abs() < 0.01, "{layout:?} {page:?}: {edges:?}");
+            assert!(keys.windows(2).all(|pair| !pair[0].area.overlaps(pair[1].area)));
+            for name in ["Escape", "Tab", "Left", "Right", "Up", "Down"] {
+                assert!(keys.iter().any(|key| key.action == Action::Control(name)), "{name} on {page:?}");
+            }
+        }
+        hands.view.set_page(Page::Letters, &mut hands.kb.typing);
+        assert!(hands.view.letters().count() == 26 && hands.view.letters().all(|(_, area)| area.height > 50.0 && area.width > 60.0));
+        let (up, down) = (hands.at("↑"), hands.at("↓"));
+        assert!((up.x - down.x).abs() < 1.0 && up.y < down.y, "arrows as on a real keyboard");
+        for word in ["hello", "world", "keyboard", "people"] {
+            hands.glide(word);
+        }
+        assert_eq!(hands.text().to_lowercase(), "hello world keyboard people ");
+    }
+}
+
+#[test]
+fn a_split_keyboard_is_in_reach_of_both_thumbs() {
+    let mut hands = Hands::new(1280.0, 235.0);
+    hands.view.set_layout(Layout::Split, &mut hands.kb.typing);
+    for (letter, area) in hands.view.letters() {
+        let left = "qwertasdfgzxcvb".contains(letter);
+        assert!(if left { area.right() < 430.0 } else { area.x > 850.0 }, "{letter}: {area:?}");
+    }
+    hands.view.set_page(Page::Numbers, &mut hands.kb.typing);
+    assert!(hands.at("5").x < 430.0 && hands.at("6").x > 850.0);
+}
+
+#[test]
+fn the_language_is_among_the_numbers() {
+    let mut hands = Hands::new(420.0, 162.0);
+    hands.view.set_page(Page::Numbers, &mut hands.kb.typing);
+    hands.tap("en");
+    assert_eq!(hands.kb.typing.dictionary.language(), "tl");
+    hands.at("tl");
 }

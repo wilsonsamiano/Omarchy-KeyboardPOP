@@ -1,4 +1,4 @@
-//! Colors: KeyboardPOP's own, or those of the Omarchy theme
+//! Colors: KeyboardPOP's own, or those of the theme of Omarchy or AshlarOS
 
 use std::collections::HashMap;
 use std::fs;
@@ -17,10 +17,12 @@ impl Color {
         Self([(rgb >> 16 & 255) as f64 / 255.0, (rgb >> 8 & 255) as f64 / 255.0, (rgb & 255) as f64 / 255.0, 1.0])
     }
 
-    /// From "#rrggbb"
+    /// From "#rrggbb", or "#rrggbbaa" with how solid it is
     pub fn parse(text: &str) -> Option<Self> {
-        let digits = text.strip_prefix('#').filter(|digits| digits.len() == 6)?;
-        u32::from_str_radix(digits, 16).ok().map(Self::new)
+        let digits = text.strip_prefix('#').filter(|digits| [6, 8].contains(&digits.len()))?;
+        let color = Self::new(u32::from_str_radix(digits.get(..6)?, 16).ok()?);
+        let alpha = if digits.len() == 8 { u8::from_str_radix(digits.get(6..)?, 16).ok()? } else { 255 };
+        Some(color.alpha(f64::from(alpha) / 255.0))
     }
 
     pub fn alpha(self, alpha: f64) -> Self {
@@ -86,6 +88,8 @@ pub struct Palette {
     pub error: Color,
     pub accent: Color,
     pub accent_text: Color,
+    /// The light on the upper edge of a key, like on glass
+    pub gloss: Color,
 }
 
 const ACCENT: Color = Color::new(0xffd60a);
@@ -108,6 +112,7 @@ fn classic(accent: Color) -> Palette {
         error: Color::new(0xff6961),
         accent,
         accent_text: accent.text_on(),
+        gloss: Color::NONE,
     }
 }
 
@@ -121,8 +126,7 @@ fn named_colors(text: &str) -> Named {
         if name.is_empty() || !name.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_') {
             return None;
         }
-        let value = value.trim_start().strip_prefix(['"', '\''])?;
-        let color = Color::parse(value.get(..7)?).filter(|_| value[7..].starts_with(['"', '\'']))?;
+        let color = Color::parse(value.trim_start().strip_prefix(['"', '\''])?.split_once(['"', '\''])?.0)?;
         Some((name.to_string(), color))
     };
     text.lines().filter_map(line).collect()
@@ -139,28 +143,31 @@ fn palette(omarchy: bool, colors: &Named) -> Palette {
     let base = pick("dark_background", if light { bg.mix(fg, 0.1) } else { bg.mix(Color::BLACK, 0.2) });
     let darker = pick("darker_background", if light { bg.mix(fg, 0.2) } else { bg.mix(Color::BLACK, 0.4) });
     let face = if light { bg.mix(Color::WHITE, 0.7) } else { pick("lighter_background", bg.mix(fg, 0.12)) };
+    // A theme that is made for the keyboard, too, names these itself.
     Palette {
-        background: base,
-        strip: bg,
-        key_top: face,
-        key_bottom: face.mix(base, 0.25),
-        action_top: face.mix(base, 0.55),
-        action_bottom: face.mix(base, 0.7),
-        pressed_top: face.mix(fg, 0.28),
-        pressed_bottom: face.mix(fg, 0.18),
-        key_edge: if light { darker.mix(fg, 0.15) } else { darker.darker(1.4) },
+        background: pick("keyboard", base),
+        strip: pick("strip", bg),
+        key_top: pick("key_top", face),
+        key_bottom: pick("key_bottom", face.mix(base, 0.25)),
+        action_top: pick("action_top", face.mix(base, 0.55)),
+        action_bottom: pick("action_bottom", face.mix(base, 0.7)),
+        pressed_top: pick("pressed_top", face.mix(fg, 0.28)),
+        pressed_bottom: pick("pressed_bottom", face.mix(fg, 0.18)),
+        key_edge: pick("key_edge", if light { darker.mix(fg, 0.15) } else { darker.darker(1.4) }),
         label: pick("bright_foreground", fg),
         hint: pick("dark_foreground", fg.mix(bg, 0.45)),
         divider: bg.mix(fg, 0.2),
         error: pick("red", Color::new(0xff6961)),
         accent,
         accent_text: accent.text_on(),
+        gloss: pick("gloss", Color::NONE),
     }
 }
 
 /// The theme, which is looked at again whenever the keyboard shows, and every second while it does
 pub struct Theme {
-    file: PathBuf,
+    /// The first one that is there counts.
+    files: Vec<PathBuf>,
     colors: Named,
     omarchy: bool,
     pub palette: Palette,
@@ -169,8 +176,8 @@ pub struct Theme {
 }
 
 impl Theme {
-    pub fn new(file: PathBuf, style: &str) -> Self {
-        let mut theme = Self { file, colors: Named::new(), omarchy: true, palette: classic(ACCENT), radius: 0.0 };
+    pub fn new(files: Vec<PathBuf>, style: &str) -> Self {
+        let mut theme = Self { files, colors: Named::new(), omarchy: true, palette: classic(ACCENT), radius: 0.0 };
         theme.set_style(style);
         theme.look();
         theme
@@ -187,7 +194,7 @@ impl Theme {
 
     /// Reads the theme's colors again.
     pub fn look(&mut self) {
-        let colors = named_colors(&fs::read_to_string(&self.file).unwrap_or_default());
+        let colors = named_colors(&self.files.iter().find_map(|file| fs::read_to_string(file).ok()).unwrap_or_default());
         if colors != self.colors {
             self.colors = colors;
             self.palette = palette(self.omarchy, &self.colors);
@@ -201,7 +208,7 @@ mod tests {
 
     #[test]
     fn falls_back_to_its_own_look() {
-        let theme = Theme::new("/nowhere/colors.toml".into(), "omarchy");
+        let theme = Theme::new(vec!["/nowhere/colors.toml".into()], "omarchy");
         assert_eq!((theme.palette, theme.radius, theme.style()), (classic(ACCENT), 0.0, "omarchy"));
         assert_eq!(theme.palette.accent_text, Color::BLACK);
         // An accent alone does not make a theme.
@@ -222,6 +229,14 @@ mod tests {
         let light = palette(true, &named_colors("background = \"#eff1f5\"\nforeground = \"#4c4f69\""));
         assert!(light.key_top.lightness() > light.strip.lightness() && light.background.lightness() < light.strip.lightness());
         assert_eq!(light.label, Color::new(0x4c4f69));
+    }
+
+    #[test]
+    fn a_theme_can_name_the_colors_of_the_keys() {
+        let colors = named_colors("background = \"#101010\"\nforeground = \"#eeeeee\"\nkeyboard = \"#20202080\"\nkey_top = \"#334455\"\ngloss = \"#ffffff2\"");
+        let palette = palette(true, &colors);
+        assert_eq!(palette.background, Color::new(0x202020).alpha(128.0 / 255.0));
+        assert_eq!((palette.key_top, palette.gloss), (Color::new(0x334455), Color::NONE));
     }
 
     #[test]

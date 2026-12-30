@@ -17,6 +17,26 @@ use std::fs::OpenOptions;
 use std::io::Write;
 
 const GAP: f64 = 6.0;
+/// On a small card every point is worth more to the keys.
+fn gap(width: f64) -> f64 {
+    if width < 500.0 { 4.0 } else { GAP }
+}
+
+/// Where the keys are
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Layout {
+    /// Like on a phone, with a slim row of control keys above
+    #[default]
+    Phone,
+    /// Like a real keyboard: across the whole width, with the control keys beside the letters
+    Wide,
+    /// A half for each thumb at the sides, with digits and arrows between them
+    Split,
+}
+/// Letters and what is beside them on each side of a split keyboard, and what is between, counted in keys
+const HALF: f64 = 6.0;
+const SPACE_BETWEEN: f64 = 0.5;
+const SPLIT: f64 = 2.0 * HALF + 5.0 + 2.0 * SPACE_BETWEEN;
 /// How far outside a key still counts as it
 const TOLERANCE: f64 = 26.0;
 /// On a wide screen the rows stop growing and sit in the middle, so keys stay a comfortable size for thumbs.
@@ -33,7 +53,8 @@ const NEXT_REPEAT: i64 = 60;
 
 /// How high the square keys of the number pad are together, where they take all of this width
 pub fn number_pad_height(width: f64) -> f64 {
-    ((width - GAP * 2.0) / PAD.0 * PAD.1 + GAP).floor()
+    let gap = gap(width);
+    ((width - gap * 2.0) / PAD.0 * PAD.1 + gap).floor()
 }
 
 const EMOJI: [&str; 30] = [
@@ -63,6 +84,8 @@ pub enum Action {
     Modifier(u32),
     /// A key that isn't text, with its XKB name
     Control(&'static str),
+    /// The next language
+    Language,
 }
 
 #[derive(Clone, Debug)]
@@ -71,6 +94,8 @@ pub struct Key {
     pub action: Action,
     pub area: Rect,
     weight: f64,
+    /// The empty space on its left, counted like the weight
+    before: f64,
 }
 
 impl Key {
@@ -142,6 +167,9 @@ struct Gesture {
 pub struct View {
     pub page: Page,
     pub keys: Vec<Key>,
+    layout: Layout,
+    /// What the key for it shows
+    language: String,
     size: (f64, f64),
     keys_top: f64,
     space: String,
@@ -158,6 +186,8 @@ impl View {
         Self {
             page: Page::Letters,
             keys: Vec::new(),
+            layout: Layout::Phone,
+            language: String::new(),
             size: (0.0, 0.0),
             keys_top: 0.0,
             space: "space".into(),
@@ -172,6 +202,14 @@ impl View {
     pub fn set_size<S: TextSink>(&mut self, width: f64, height: f64, keys_top: f64, typing: &mut Typing<S>) {
         if (width, height, keys_top) != (self.size.0, self.size.1, self.keys_top) {
             (self.size, self.keys_top) = ((width, height), keys_top);
+            self.rebuild(typing);
+        }
+    }
+
+    pub fn set_layout<S: TextSink>(&mut self, layout: Layout, typing: &mut Typing<S>) {
+        if layout != self.layout {
+            self.layout = layout;
+            self.cancel();
             self.rebuild(typing);
         }
     }
@@ -192,15 +230,16 @@ impl View {
         }
     }
 
-    /// Shows the letters as Shift is now.
+    /// Shows the letters as Shift is now, and the language.
     pub fn follow_shift<S: TextSink>(&mut self, typing: &mut Typing<S>) {
-        if self.shift != (typing.shift_on(), typing.shift_lock()) {
+        if self.shift != (typing.shift_on(), typing.shift_lock()) || self.language != typing.dictionary.language().to_uppercase() {
             self.rebuild(typing);
         }
     }
 
     fn rebuild<S: TextSink>(&mut self, typing: &mut Typing<S>) {
         self.shift = (typing.shift_on(), typing.shift_lock());
+        self.language = typing.dictionary.language().to_uppercase();
         let rows = self.rows();
         self.place(rows);
         self.publish_letters(typing);
@@ -208,7 +247,7 @@ impl View {
 
     fn rows(&self) -> Vec<Vec<Key>> {
         use Action::{Char, Control, Delete, Enter, Modifier, Shift, Space};
-        let key = |label: &str, action, weight| Key { label: label.into(), action, weight, area: Rect::default() };
+        let key = |label: &str, action, weight| Key { label: label.into(), action, weight, before: 0.0, area: Rect::default() };
         let page = |label: &str, page, weight| key(label, Action::Page(page), weight);
         let keys = |labels: &[&str]| labels.iter().map(|label| key(label, Char, 1.0)).collect::<Vec<_>>();
         let each = |labels: &str| labels.chars().map(|c| key(c.encode_utf8(&mut [0; 4]), Char, 1.0)).collect::<Vec<_>>();
@@ -239,19 +278,43 @@ impl View {
                 row([alt, key("␣", Space, 1.0)], "*0#", [enter, right]),
             ];
         }
+        let shift = |weight| key(if self.shift.1 { "⇪" } else { "⇧" }, Shift, weight);
+        let numbers = |weight| page("123", Page::Numbers, weight);
+        if self.page == Page::Letters && self.layout == Layout::Wide {
+            let wide = |first: Vec<Key>, middle: &str, last: Vec<Key>| [first, letters(middle), last].concat();
+            return vec![
+                wide(vec![escape], "qwertyuiop", vec![key("⌫", Delete, 2.0)]),
+                wide(vec![Key { weight: 1.5, ..tab }], "asdfghjkl", vec![key("⏎", Enter, 2.5)]),
+                wide(vec![shift(2.0)], "zxcvbnm", [each(",."), vec![up], each("?")].concat()),
+                vec![Key { weight: 1.2, ..ctrl }, super_key, Key { weight: 1.2, ..alt }, numbers(1.3), space(4.3), page("☺︎", Page::Emoji, 1.0), left, down, right],
+            ];
+        }
+        if self.page == Page::Letters && self.layout == Layout::Split {
+            let split = |sides: [Vec<Key>; 3]| {
+                let [first, mut middle, mut last] = sides;
+                (middle[0].before, last[0].before) = (SPACE_BETWEEN, SPACE_BETWEEN);
+                [first, middle, last].concat()
+            };
+            return vec![
+                split([[vec![escape], letters("qwert")].concat(), each("12345"), [letters("yuiop"), vec![key("⌫", Delete, 1.0)]].concat()]),
+                split([[vec![tab], letters("asdfg")].concat(), each("67890"), [letters("hjkl"), vec![key("⏎", Enter, 2.0)]].concat()]),
+                split([[vec![shift(1.0)], letters("zxcvb")].concat(), vec![ctrl, alt, up, super_key, page("☺︎", Page::Emoji, 1.0)], [letters("nm"), each(",.?"), vec![shift(1.0)]].concat()]),
+                split([vec![numbers(1.5), space(4.5)], [each("-"), vec![left, down, right], each("/")].concat(), vec![space(5.0), key("'", Char, 1.0)]]),
+            ];
+        }
         let mut rows = vec![vec![escape, tab, ctrl, alt, super_key, left, up, down, right]];
         rows.extend(match self.page {
             Page::Letters => vec![
                 letters("qwertyuiop"),
                 letters("asdfghjkl"),
-                with_ends(key(if self.shift.1 { "⇪" } else { "⇧" }, Shift, 1.5), letters("zxcvbnm")),
-                vec![page("123", Page::Numbers, 1.3), key(",", Char, 1.0), emoji, space(4.0), dot, key("⏎", Enter, 1.3)],
+                with_ends(shift(1.5), letters("zxcvbnm")),
+                vec![numbers(1.3), key(",", Char, 1.0), emoji, space(4.0), dot, key("⏎", Enter, 1.3)],
             ],
             Page::Numbers => vec![
                 each("1234567890"),
                 each("-/:;()$&@\""),
                 with_ends(page("#+=", Page::Symbols, 1.5), each(".,?!'")),
-                vec![abc, emoji, page("🔢", Page::Numpad, 1.0), space(3.2), dot, enter],
+                vec![abc, emoji, page("🔢", Page::Numpad, 1.0), key(&self.language, Action::Language, 1.0), space(2.4), dot, enter],
             ],
             Page::Symbols => vec![
                 each("[]{}#%^*+="),
@@ -262,6 +325,18 @@ impl View {
             Page::Numpad => vec![],
             Page::Emoji => vec![keys(&EMOJI[..10]), keys(&EMOJI[10..20]), keys(&EMOJI[20..]), vec![abc, space(3.8), delete, dot, enter]],
         });
+        if self.layout == Layout::Split {
+            for row in &mut rows {
+                // As wide as the halves of the letters; the space bar goes to the right thumb.
+                let total: f64 = row.iter().map(|key| key.weight).sum();
+                let mut so_far = 0.0;
+                let middle = row.iter().position(|key| {
+                    so_far += key.weight;
+                    so_far > total / 2.0 + 0.01
+                });
+                row[middle.unwrap_or(0)].before = total * (SPLIT / (2.0 * HALF) - 1.0);
+            }
+        }
         rows
     }
 
@@ -270,34 +345,37 @@ impl View {
             self.cancel();
         }
         self.keys.clear();
-        let width = self.size.0.min(MOST_WIDTH);
+        let gap = gap(self.size.0);
+        let width = if self.layout == Layout::Phone { self.size.0.min(MOST_WIDTH) } else { self.size.0 };
         let (offset, height) = ((self.size.0 - width) / 2.0, self.size.1 - self.keys_top);
         if width <= 0.0 || height <= 0.0 {
             return self.cancel();
         }
-        let first = if self.page == Page::Numpad { 1.0 } else { CONTROL_ROW };
-        let row_height = (height - GAP * (rows.len() as f64 + 1.0)) / (rows.len() as f64 - 1.0 + first);
+        let phone = self.layout == Layout::Phone;
+        let first = if self.page == Page::Numpad || (self.page == Page::Letters && !phone) { 1.0 } else { CONTROL_ROW };
+        let row_height = (height - gap * (rows.len() as f64 + 1.0)) / (rows.len() as f64 - 1.0 + first);
         let pad = self.page == Page::Numpad;
-        let row_height = if pad { row_height.min((width - GAP * 2.0) / PAD.0 - GAP) } else { row_height };
-        let mut top = self.keys_top + GAP;
+        let row_height = if pad { row_height.min((width - gap * 2.0) / PAD.0 - gap) } else { row_height };
+        let mut top = self.keys_top + gap;
         for (i, row) in rows.into_iter().enumerate() {
             let this_height = if i == 0 { row_height * first } else { row_height };
-            let total: f64 = row.iter().map(|key| key.weight).sum();
+            let total: f64 = row.iter().map(|key| key.before + key.weight).sum();
             // The home row sits in a little, like a real keyboard's. The number pad's keys are as wide as they are high.
-            let full = width - GAP * 2.0;
+            let full = width - gap;
             let row_width = match self.page {
-                Page::Letters if i == 2 => full * 0.9,
-                Page::Numpad => (row_height + GAP) * total,
+                Page::Letters if i == 2 && phone => full * 0.9,
+                Page::Numpad => (row_height + gap) * total,
                 _ => full,
             };
-            let mut left = offset + GAP + (full - row_width) / 2.0;
+            let mut left = offset + gap + (full - row_width) / 2.0;
             for mut key in row {
-                let key_width = row_width * key.weight / total - GAP;
+                left += row_width * key.before / total;
+                let key_width = row_width * key.weight / total - gap;
                 key.area = rect(left, top, key_width, this_height);
-                left += key_width + GAP;
+                left += key_width + gap;
                 self.keys.push(key);
             }
-            top += this_height + GAP;
+            top += this_height + gap;
         }
     }
 
@@ -524,6 +602,7 @@ impl View {
             Action::Enter => typing.enter(),
             Action::Modifier(modifier) => typing.toggle_modifier(modifier),
             Action::Control(name) => typing.control_key(name),
+            Action::Language => typing.cycle_language(),
         }
     }
 
@@ -629,11 +708,14 @@ impl View {
         let lower = |by: f64| rect(area.x, area.y + by, area.width, area.height);
         let face = lower(if pressed { 1.5 + 4.0 * pull } else { 0.0 });
         let mut shapes = vec![Shape::solid(lower(2.0), radius, palette.key_edge), Shape::Box { area: face, radius, top, bottom, only_top: false }];
+        if palette.gloss != Color::NONE && !pressed {
+            shapes.push(Shape::solid(rect(face.x + radius / 2.0, face.y, face.width - radius, 1.0), 0.0, palette.gloss));
+        }
 
         let size = match key.action {
             Action::Char if self.page == Page::Emoji => 26.0,
             _ if key.label.encode_utf16().count() > 2 => 15.0,
-            Action::Page(_) => 20.0,
+            Action::Page(_) | Action::Language => 20.0,
             _ => 22.0,
         };
         let size = self.letter_size(size);
