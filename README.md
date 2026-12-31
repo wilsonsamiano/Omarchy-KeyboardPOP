@@ -52,7 +52,8 @@ Setup > Language.
   through them. Upright there is no split one, and docked has a row of control
   keys instead.
 - **AshlarOS colors.** There the colors come from `~/.config/ashlar/colors.toml`,
-  which can name every part of the keyboard and how solid it is.
+  which can name every part of the keyboard and how solid it is. A theme that
+  makes it see-through does so in every size, also docked.
 - **Word pairs.** Space, glides and the next-word strip weigh which word
   usually comes after the one before ("tell you", "the united states"),
   from KeyboardPOP's phrase model, pairs from books, and the pairs you type

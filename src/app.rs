@@ -576,7 +576,7 @@ impl App {
         let Some((width, height)) = self.window.agreed().filter(|_| self.window.can_draw()) else { return };
         self.panel.resize(self.window.size, width, height, &mut self.typing);
         let parts = self.panel.parts(&self.theme, &self.language, &self.typing);
-        self.window.draw(parts, self.panel.is_solid());
+        self.window.draw(parts, self.panel.is_solid(&self.theme.palette));
     }
 
     pub fn run(&mut self, first: &str) {

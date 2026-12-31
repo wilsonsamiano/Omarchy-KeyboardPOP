@@ -4,7 +4,7 @@
 use crate::draw::{Part, Shape, Text};
 use crate::geometry::{Point, Rect, point, rect};
 use crate::language::{Language, SPACE};
-use crate::theme::Theme;
+use crate::theme::{Palette, Theme};
 use crate::typing::{TextSink, Typing};
 use crate::view::{Layout, Page, View, number_pad_height};
 use std::collections::BTreeMap;
@@ -326,9 +326,9 @@ impl Panel {
 
     // ---- What it looks like
 
-    /// Nothing behind the window can be seen.
-    pub fn is_solid(&self) -> bool {
-        !self.size.floats()
+    /// Nothing behind the window can be seen. A theme with a see-through keyboard has glass in every size.
+    pub fn is_solid(&self, palette: &Palette) -> bool {
+        !self.size.floats() && palette.background.0[3] >= 1.0
     }
 
     pub fn parts<S: TextSink>(&self, theme: &Theme, language: &Language, typing: &Typing<S>) -> Vec<Part> {
@@ -340,8 +340,7 @@ impl Panel {
         let buttons = self.buttons(language.right_to_left(), typing);
 
         // Floating: a rounded card, with an edge so that it reads over any window
-        let see_through = if floating { palette.background.0[3] } else { 1.0 };
-        let mut card = vec![Shape::solid(window, radius, palette.background.alpha(see_through))];
+        let mut card = vec![Shape::solid(window, radius, palette.background)];
         let strip = self.size.strip();
         if floating {
             let area = rect(1.0, 1.0, self.width - 2.0, strip - 1.0);
