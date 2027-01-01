@@ -311,6 +311,13 @@ impl TextSink for Input {
                 self.send(method, 2, &numbers(&[bytes as u32, 0]));
                 self.send(method, 3, &numbers(&[self.serial]));
             }
+            // What the Backspace key sends to a program in a terminal, on the way of the text. GTK's terminals keep key
+            // presses waiting while text goes straight in, so with real keys the new word came before they deleted
+            // the old one: "iI".
+            (Some(method), None) if self.is_terminal() => {
+                self.send(method, 0, &text(&"\u{7f}".repeat(characters)));
+                self.send(method, 3, &numbers(&[self.serial]));
+            }
             _ => (0..characters).for_each(|_| self.press(keymap::BACKSPACE, 0)),
         }
         for text in [&mut self.field.before, &mut self.shadow].into_iter().flatten() {
@@ -472,6 +479,18 @@ mod tests {
         event(&mut both.0, 1, &[]);
         assert_eq!(event(&mut both.0, 5, &[]), Some(Event::FieldDeactivated));
         assert!(!both.0.field_active());
+    }
+
+    #[test]
+    fn a_terminal_gets_what_replaces_a_word_in_order() {
+        let mut both = input();
+        field(&mut both.0, None, 0, kind::TERMINAL);
+        both.0.commit_text("i");
+        both.0.delete_before(1);
+        both.0.commit_text("I");
+        // All of it is text: no key that could come later than what follows it
+        assert_eq!(sent(&mut both), [(50, 0, 2), (50, 3, 1), (50, 0, 2), (50, 3, 1), (50, 0, 2), (50, 3, 1)]);
+        assert_eq!(both.0.text_before_cursor().unwrap(), "I");
     }
 
     #[test]
