@@ -9,8 +9,9 @@ use crate::typing::{TextSink, Typing};
 use crate::view::{Layout, Page, View, number_pad_height};
 use std::collections::BTreeMap;
 
-/// A finger that goes this far on the strip of a card drags the card. Before that it is a tap.
-const DRAG: f64 = 12.0;
+/// A finger that goes this far on the strip of a card (about 6 mm) drags the card. Before that it is a tap: a fingertip
+/// slips a few millimeters while it taps a word, and with 12 points the card moved instead of typing it.
+const DRAG: f64 = 32.0;
 /// From this width on there is room for a layout like that of a real keyboard, and for a split one.
 const WIDE: f64 = 1000.0;
 /// How long the status shows
@@ -275,7 +276,8 @@ impl Panel {
     }
 
     pub fn up<S: TextSink>(&mut self, finger: i32, at: Point, now: i64, mirrored: bool, typing: &mut Typing<S>) -> Option<Request> {
-        let (target, _) = self.touches.remove(&finger)?;
+        let (target, start) = self.touches.remove(&finger)?;
+        let slipped = matches!(target, Target::Suggestion(_)) && at.to(start) <= DRAG;
         match target {
             Target::Keys => {
                 // Whoever types needs the suggestions, which are in the same place.
@@ -288,8 +290,8 @@ impl Panel {
                 }
             }
             Target::Handle => return Some(Request::DragEnd),
-            // Lifting somewhere else does nothing.
-            _ if self.target(at, mirrored, typing) != Some(target) => {}
+            // Lifting somewhere else does nothing, unless the finger only slipped off a word.
+            _ if !slipped && self.target(at, mirrored, typing) != Some(target) => {}
             Target::Language => {
                 typing.cycle_language();
                 self.view.follow_shift(typing);
@@ -524,11 +526,14 @@ mod tests {
         let at = panel.buttons(false, typing).into_iter().find(|button| button.0 == Target::Suggestion(1)).unwrap().1.center();
         assert_eq!(panel.down(0, at, 0, false, typing), None);
         assert_eq!(panel.moved(0, at + point(5.0, 0.0), 0, typing), None, "a finger is never quite still");
-        assert_eq!(panel.moved(0, at + point(20.0, 0.0), 0, typing), Some(Request::DragStart));
-        assert_eq!(panel.moved(0, at + point(25.0, 0.0), 0, typing), Some(Request::DragBy(point(5.0, 0.0))));
+        assert_eq!(panel.moved(0, at + point(40.0, 0.0), 0, typing), Some(Request::DragStart));
+        assert_eq!(panel.moved(0, at + point(45.0, 0.0), 0, typing), Some(Request::DragBy(point(5.0, 0.0))));
         assert_eq!(panel.up(0, at, 0, false, typing), Some(Request::DragEnd));
         assert_eq!(typing.sink.text.to_lowercase(), "hel", "no word was picked");
-        tap(&mut panel, at, 0, typing);
+        // A fingertip slips while it taps, also down onto the keys.
+        assert_eq!(panel.down(0, at, 0, false, typing), None);
+        assert_eq!(panel.moved(0, at + point(8.0, 26.0), 0, typing), None);
+        assert_eq!(panel.up(0, at + point(8.0, 26.0), 0, false, typing), None);
         assert!(typing.sink.text.len() > 3);
     }
 
