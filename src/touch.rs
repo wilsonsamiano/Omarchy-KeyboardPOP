@@ -89,6 +89,16 @@ fn is_attached_keyboard(udev: &str) -> bool {
     has("E:ID_INPUT_KEYBOARD=1") && (has("E:ID_BUS=usb") || has("E:ID_BUS=bluetooth"))
 }
 
+fn is_touchscreen(udev: &str) -> bool {
+    udev.lines().any(|line| line == "E:ID_INPUT_TOUCHSCREEN=1")
+}
+
+/// The files of all input devices
+fn event_files() -> Vec<PathBuf> {
+    let files = fs::read_dir("/dev/input").into_iter().flatten().flatten().map(|entry| entry.path());
+    files.filter(|path| path.file_name().is_some_and(|name| name.to_string_lossy().starts_with("event"))).collect()
+}
+
 fn udev_entry(device: &Path) -> Option<String> {
     let number = fs::metadata(device).ok()?.rdev();
     let (major, minor) = ((number >> 8 & 0xfff) | (number >> 32 & !0xfff), (number & 0xff) | (number >> 12 & !0xff));
@@ -117,6 +127,12 @@ impl TouchWatcher {
         self.devices.iter().any(|device| !device.touchpad)
     }
 
+    /// There is a touchscreen, but it can't be read, so nobody knows whether a field was tapped or clicked. A PC
+    /// without a touchscreen is different: there nothing can be tapped.
+    pub fn is_blind(&self) -> bool {
+        !self.available() && event_files().iter().any(|path| udev_entry(path).is_some_and(|entry| is_touchscreen(&entry)))
+    }
+
     pub fn files(&self) -> impl Iterator<Item = &File> {
         self.devices.iter().map(|device| &device.file)
     }
@@ -139,8 +155,7 @@ impl TouchWatcher {
     /// Opens what is new. True when a hardware keyboard was attached since the last time.
     pub fn scan(&mut self) -> bool {
         self.scan_at = None;
-        let files = fs::read_dir("/dev/input").into_iter().flatten().flatten().map(|entry| entry.path());
-        let paths: Vec<PathBuf> = files.filter(|path| path.file_name().is_some_and(|name| name.to_string_lossy().starts_with("event"))).collect();
+        let paths = event_files();
         self.devices.retain(|device| paths.contains(&device.path));
         for path in &paths {
             if self.devices.iter().any(|device| device.path == *path) {
@@ -270,6 +285,13 @@ mod tests {
         assert_eq!(reports(&mut device, &[(1, 0x14a, 0)]), []);
         device.touchpad = true;
         assert_eq!(reports(&mut device, &down), [Event::Touchpad]);
+    }
+
+    #[test]
+    fn knows_touchscreens() {
+        assert!(is_touchscreen("I:12\nE:ID_INPUT=1\nE:ID_INPUT_TOUCHSCREEN=1\n"));
+        assert!(!is_touchscreen("E:ID_INPUT=1\nE:ID_INPUT_TOUCHPAD=1\nE:ID_INPUT_MOUSE=1\n"));
+        assert!(!is_touchscreen("E:ID_INPUT_KEYBOARD=1\nE:ID_BUS=i8042\n"));
     }
 
     #[test]

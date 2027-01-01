@@ -368,7 +368,8 @@ impl App {
 
     // As the input method, the keyboard comes and goes with text fields, but only when the field itself was tapped with a
     // finger: clicking one with the mouse, or tapping elsewhere while one has focus, leaves it hidden (see `tapgate`).
-    // Without access to the touchscreen there is no telling, so any focused field brings it up.
+    // Without access to the touchscreen there is no telling, so any focused field brings it up. On a PC without one it
+    // comes only when it is asked for.
     fn field_event(&mut self, event: input::Event) {
         let now = self.now();
         match event {
@@ -382,7 +383,7 @@ impl App {
                 let answered = self.gate.field_focused(now);
                 if answered && !self.typing.sink.is_terminal() && self.landed_on.is_none() {
                     self.settle_at = Some(now + SETTLE);
-                } else if !self.touch.available() {
+                } else if self.touch.is_blind() {
                     self.pop_up("field focused");
                 }
             }

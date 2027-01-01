@@ -115,7 +115,8 @@ hidden, even while a field has focus. To tell the two apart KeyboardPOP
 reads the touchscreen, which the package's udev rule
 (`/usr/lib/udev/rules.d/70-keyboardpop-touchscreen.rules`) lets the logged-in
 user do for touchscreens only. Without that access it pops up on every
-focused field.
+focused field. On a PC without a touchscreen it comes only when you ask for it
+(`keyboardpop toggle`).
 
 It gets out of the way when the hardware keyboard is in use: when a
 keyboard (like the type cover) is attached, when the touchpad is touched
